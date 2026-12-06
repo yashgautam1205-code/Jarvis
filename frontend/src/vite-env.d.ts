@@ -7,6 +7,36 @@ interface Window {
   SpeechRecognition: any;
   webkitSpeechRecognition: any;
   electronAPI?: {
+    isElectron?: boolean;
+    platform?: string;
+    reportRendererReady?: () => Promise<{ ready: boolean; error?: string }>;
+    openGoogleOAuth?: () => Promise<{ accepted: boolean; error?: string }>;
+    getTrayEnabled?: () => Promise<{ enabled: boolean; visible?: boolean; error?: string }>;
+    setTrayEnabled?: (enabled: boolean) => Promise<{ enabled: boolean; visible?: boolean; error?: string }>;
+    authorizeDesktopNotifications?: () => Promise<{ accepted: boolean; error?: string }>;
+    requestRendererAutomation?: (command: 'navigate-dashboard' | 'navigate-automation') => Promise<{
+      accepted: boolean;
+      requestId?: string;
+      error?: string;
+    }>;
+    getRendererAutomationStatus?: () => Promise<{
+      state: 'idle' | 'running' | 'completed' | 'failed';
+      command?: string;
+      error?: string;
+    }>;
+    acknowledgeRendererAutomation?: (requestId: string, success: boolean, error?: string) => Promise<{
+      acknowledged: boolean;
+      error?: string;
+    }>;
+    onRendererAutomationRequest?: (callback: (request: {
+      requestId: string;
+      command: string;
+    }) => void) => () => void;
+    onRendererAutomationStatus?: (callback: (status: {
+      state: 'idle' | 'running' | 'completed' | 'failed';
+      command?: string;
+      error?: string;
+    }) => void) => () => void;
     onBackendStatus?: (callback: (status: {
       state: 'ready' | 'error';
       error?: string;

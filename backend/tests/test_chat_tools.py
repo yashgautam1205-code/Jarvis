@@ -1,11 +1,10 @@
 """Tests for bounded chat tool execution and source propagation."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from app.main import app
 
 
 @pytest.mark.parametrize(
@@ -24,7 +23,7 @@ def test_named_music_request_removes_platform_suffix_from_title(message, expecte
 
 
 @pytest.mark.asyncio
-async def test_chat_executes_multiple_tool_rounds_and_returns_sources(monkeypatch):
+async def test_chat_executes_multiple_tool_rounds_and_returns_sources(client, monkeypatch):
     from app.ai.provider import ai_provider
     from app.tools.registry import tool_registry
 
@@ -65,9 +64,7 @@ async def test_chat_executes_multiple_tool_rounds_and_returns_sources(monkeypatc
 
     monkeypatch.setattr(ai_provider, "chat_completion", fake_completion)
     monkeypatch.setattr(tool_registry, "execute_tool", fake_execute)
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post("/api/chat", json={"message": "Find and check this."})
+    response = await client.post("/api/chat", json={"message": "Find and check this."})
 
     assert response.status_code == 200
     data = response.json()
@@ -78,7 +75,7 @@ async def test_chat_executes_multiple_tool_rounds_and_returns_sources(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_loop_stops_at_round_limit(monkeypatch):
+async def test_chat_tool_loop_stops_at_round_limit(client, monkeypatch):
     from app.ai.provider import ai_provider
     from app.api import chat
 
@@ -99,13 +96,171 @@ async def test_chat_tool_loop_stops_at_round_limit(monkeypatch):
     monkeypatch.setattr(chat.tool_registry, "execute_tool", execute_tool)
     monkeypatch.setattr(chat, "MAX_TOOL_ROUNDS", 2)
 
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post("/api/chat", json={"message": "Keep checking."})
+    response = await client.post("/api/chat", json={"message": "Keep checking."})
 
     assert response.status_code == 200
     assert "safe limit" in response.json()["message"]["content"]
     assert len(response.json()["tool_results"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_bounds_research_queries_pages_and_reuses_duplicate_queries(client, monkeypatch):
+    from app.ai.provider import ai_provider
+    from app.core.config import settings
+    from app.tools.registry import tool_registry
+
+    queries = ["official source", "official source", "primary policy", "latest policy"]
+    responses = iter([
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": f"call-{index}",
+                "function": {
+                    "name": "search_web",
+                    "arguments": json.dumps({"query": query}),
+                },
+            }],
+        }
+        for index, query in enumerate(queries)
+    ])
+    executed = []
+
+    async def fake_completion(_messages, **_kwargs):
+        return next(responses)
+
+    async def fake_execute(name, parameters, db=None, confirmed=False):
+        executed.append((name, parameters["query"], parameters["max_pages"]))
+        return {
+            "success": True,
+            "result": {
+                "success": True,
+                "provider": "keyless-html",
+                "page_extraction_count": parameters["max_pages"],
+                "results": [],
+                "sources": [],
+            },
+        }
+
+    monkeypatch.setattr(settings, "olostep_max_queries_per_task", 3)
+    monkeypatch.setattr(settings, "olostep_max_pages_per_task", 5)
+    monkeypatch.setattr(ai_provider, "chat_completion", fake_completion)
+    monkeypatch.setattr(tool_registry, "execute_tool", fake_execute)
+
+    response = await client.post("/api/chat", json={"message": "Research the current policy."})
+
+    assert response.status_code == 200
+    assert executed == [
+        ("search_web", "official source", 4),
+        ("search_web", "primary policy", 1),
+    ]
+    results = response.json()["tool_results"]
+    assert results[1]["result"]["cached_for_task"] is True
+    assert "page extraction limit" in results[-1]["result"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_enforces_configured_research_credit_budget(client, monkeypatch):
+    from app.ai.provider import ai_provider
+    from app.core.config import settings
+    from app.tools.registry import tool_registry
+
+    responses = iter([
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": f"credit-call-{index}",
+                "function": {
+                    "name": "search_web",
+                    "arguments": json.dumps({"query": f"policy source {index}"}),
+                },
+            }],
+        }
+        for index in range(3)
+    ] + [{"role": "assistant", "content": "The search budget is respected."}])
+    executed = []
+
+    async def fake_completion(_messages, **_kwargs):
+        return next(responses)
+
+    async def fake_execute(name, parameters, db=None, confirmed=False):
+        executed.append(parameters["query"])
+        return {
+            "success": True,
+            "result": {
+                "success": True,
+                "provider": "olostep",
+                "page_extraction_count": 0,
+                "results": [],
+                "sources": [],
+            },
+            "credit_usage": {
+                "actual_credits_reported": None,
+                "estimated_credits_for_operation": 19,
+            },
+        }
+
+    monkeypatch.setattr(settings, "olostep_enabled", True)
+    monkeypatch.setattr(settings, "olostep_api_key", "test-task-budget-key")
+    monkeypatch.setattr(settings, "olostep_task_credit_budget", 30)
+    monkeypatch.setattr(settings, "olostep_max_queries_per_task", 3)
+    monkeypatch.setattr(settings, "olostep_max_pages_per_task", 12)
+    monkeypatch.setattr(ai_provider, "chat_completion", fake_completion)
+    monkeypatch.setattr(tool_registry, "execute_tool", fake_execute)
+
+    response = await client.post("/api/chat", json={"message": "Research the policy."})
+
+    assert response.status_code == 200
+    assert executed == ["policy source 0"]
+    assert "per-task Olostep credit budget" in response.json()["tool_results"][1]["result"]["error"]
+    assert "per-task Olostep credit budget" in response.json()["tool_results"][2]["result"]["error"]
+    assert "50%" in response.json()["tool_results"][0]["result"]["credit_budget_warning"]
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_invalid_crawl_limit_and_enforces_single_crawl(client, monkeypatch):
+    from app.ai.provider import ai_provider
+    from app.core.config import settings
+    from app.tools.registry import tool_registry
+
+    responses = iter([
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": f"crawl-call-{index}",
+                "function": {
+                    "name": "olostep_crawl",
+                    "arguments": json.dumps({
+                        "start_url": "https://example.org",
+                        "max_pages": max_pages,
+                    }),
+                },
+            }],
+        }
+        for index, max_pages in enumerate([0, 2, 2])
+    ] + [{"role": "assistant", "content": "Crawl limits were enforced."}])
+    executed = []
+
+    async def fake_completion(_messages, **_kwargs):
+        return next(responses)
+
+    async def fake_execute(name, parameters, db=None, confirmed=False):
+        executed.append((name, parameters["max_pages"]))
+        return {"success": True, "result": {"success": True, "provider": "keyless-html"}}
+
+    monkeypatch.setattr(settings, "olostep_max_pages_per_task", 3)
+    monkeypatch.setattr(ai_provider, "chat_completion", fake_completion)
+    monkeypatch.setattr(tool_registry, "execute_tool", fake_execute)
+
+    response = await client.post("/api/chat", json={"message": "Crawl the site."})
+
+    assert response.status_code == 200
+    assert executed == [("olostep_crawl", 2)]
+    results = response.json()["tool_results"]
+    assert "positive integer" in results[0]["result"]["error"]
+    assert "Only one Olostep crawl" in results[2]["result"]["error"]
 
 
 @pytest.mark.asyncio

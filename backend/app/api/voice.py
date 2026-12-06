@@ -2,11 +2,12 @@
 
 import logging
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.voice.wake_word import wake_word_service
+from app.security.auth import require_current_user, require_websocket_user
 
 router = APIRouter()
 logger = logging.getLogger("jarvis.api.voice")
@@ -21,13 +22,13 @@ class WakeWordSuspendRequest(BaseModel):
     suspended: bool
 
 
-@router.get("/voice/wake-word/status")
+@router.get("/voice/wake-word/status", dependencies=[Depends(require_current_user)])
 async def wake_word_status():
     """Return the configured local wake-word detector status."""
     return wake_word_service.status()
 
 
-@router.post("/voice/wake-word/suspend")
+@router.post("/voice/wake-word/suspend", dependencies=[Depends(require_current_user)])
 async def suspend_wake_word(request: WakeWordSuspendRequest):
     """Temporarily suspend detection during JARVIS listening and speech output."""
     wake_word_service.set_suspended(request.suspended)
@@ -35,7 +36,10 @@ async def suspend_wake_word(request: WakeWordSuspendRequest):
 
 
 @router.websocket("/voice/wake-word/events")
-async def wake_word_events(websocket: WebSocket):
+async def wake_word_events(
+    websocket: WebSocket,
+    _user=Depends(require_websocket_user),
+):
     """Deliver wake events only; microphone audio never crosses this socket."""
     if not wake_word_service.status()["enabled"]:
         await websocket.close(code=1008, reason="Wake-word detection is disabled.")
@@ -52,7 +56,7 @@ async def wake_word_events(websocket: WebSocket):
         wake_word_service.unsubscribe(subscriber)
 
 
-@router.post("/voice/transcribe")
+@router.post("/voice/transcribe", dependencies=[Depends(require_current_user)])
 async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe an uploaded recording using the local Whisper model."""
     try:
@@ -81,7 +85,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
         await file.close()
 
 
-@router.post("/voice/synthesize")
+@router.post("/voice/synthesize", dependencies=[Depends(require_current_user)])
 async def synthesize_speech(request: SynthesisRequest):
     """Synthesize text to Piper WAV audio."""
     try:

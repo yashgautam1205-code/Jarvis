@@ -1,9 +1,6 @@
 """Tests for validated, persistent runtime settings."""
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-
-from app.main import app
 
 
 def test_legacy_search_settings_fall_back_to_keyless_search():
@@ -14,24 +11,22 @@ def test_legacy_search_settings_fall_back_to_keyless_search():
 
 
 @pytest.mark.asyncio
-async def test_settings_reject_unknown_and_invalid_values(monkeypatch):
+async def test_settings_reject_unknown_and_invalid_values(client, monkeypatch):
     from app.core.config import settings
 
     before = settings.ai_provider
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        unknown = await client.put(
-            "/api/settings",
-            json={"key": "openai_api_key", "value": "must-not-store"},
-        )
-        invalid_provider = await client.put(
-            "/api/settings",
-            json={"key": "ai_provider", "value": "invalid"},
-        )
-        invalid_speed = await client.put(
-            "/api/settings",
-            json={"key": "voice_speed", "value": "9"},
-        )
+    unknown = await client.put(
+        "/api/settings",
+        json={"key": "openai_api_key", "value": "must-not-store"},
+    )
+    invalid_provider = await client.put(
+        "/api/settings",
+        json={"key": "ai_provider", "value": "invalid"},
+    )
+    invalid_speed = await client.put(
+        "/api/settings",
+        json={"key": "voice_speed", "value": "9"},
+    )
 
     assert unknown.status_code == 422
     assert invalid_provider.status_code == 422
@@ -40,7 +35,7 @@ async def test_settings_reject_unknown_and_invalid_values(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_settings_update_applies_runtime_value_and_saves(monkeypatch):
+async def test_settings_update_applies_runtime_value_and_saves(client, monkeypatch):
     from app.api import settings as settings_api
     from app.core.config import settings
     from app.memory.repository import SettingsRepository
@@ -52,12 +47,10 @@ async def test_settings_update_applies_runtime_value_and_saves(monkeypatch):
 
     monkeypatch.setattr(SettingsRepository, "set_setting", record_setting)
     monkeypatch.setattr(settings, "ai_provider", "auto")
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.put(
-            "/api/settings",
-            json={"key": "ai_provider", "value": "ollama"},
-        )
+    response = await client.put(
+        "/api/settings",
+        json={"key": "ai_provider", "value": "ollama"},
+    )
 
     assert response.status_code == 200
     assert settings.ai_provider == "ollama"

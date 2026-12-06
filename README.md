@@ -39,8 +39,45 @@ A futuristic personal AI desktop assistant inspired by J.A.R.V.I.S. from Marvel'
 - Actions are validated through security allowlists; consequential actions require
   confirmation
 - Windows media-session playback controls and safe system volume keys are available
-- The Automation page's workflow engine is not implemented and does not run
-  workflows
+
+### 🧭 Personal Chief of Staff
+- Persistent workflows with action checkpoints, attempt history, safe read-only
+  retries, pause/resume at action boundaries, cancellation, and conservative
+  restart recovery
+- Uncertain consequential actions are held for evidence-backed manual recovery;
+  they are never blindly replayed
+- The Automation page shows persisted workflow runs, action attempts, and
+  recovery status; the dashboard task panel loads active runs from the backend
+- Dashboard approval review displays exact pending action parameters and
+  expiry, with explicit approve/reject decisions bound to the authenticated user
+- Approval records bind the authenticated local user, exact action parameters,
+  expiry, and one-time use
+- Local records for bills, expenses, refunds, bookings, reminders, daily
+  briefings, plans, and workflow activity
+- Reminders support bounded daily, weekly, monthly, and interval recurrence
+  with time-zone-aware scheduling, persistent owner-scoped inbox/history, and
+  missed-occurrence recovery when JARVIS next starts. Optional tray operation
+  keeps the in-process scheduler running while the window is hidden. Electron
+  desktop notifications are permission-gated; Gmail reminder email requires
+  the authorized Gmail send scope and per-message approval. No reminder is
+  delivered after the entire JARVIS process exits, and live Gmail/OS desktop
+  delivery has not been verified.
+- The current workflow editor starts with a safe time-reading action; configure
+  more complex workflows through the backend API
+- The planner can search public SauceDemo and Automation Exercise catalogs and
+  retrieve synthetic Restful Booker records and search BlazeDemo flights
+  through bounded demo-site tools. Cart, checkout, booking creation,
+  modification, cancellation, and flight reservations are not yet implemented.
+  Configure only public SauceDemo demo-account credentials in the backend
+  environment, never personal or production credentials.
+- Generic browser workflows are restricted to the five authorized public demo
+  sites and require approval for interaction. They can verify selected dropdown
+  values; alert handling and file uploads are not yet implemented.
+- Google OAuth, Gmail, Calendar, and Stripe Checkout implementations have local
+  mocked tests, but live Google authorization and Stripe test-mode execution are
+  not verified in this environment
+- Settings displays provider configuration and connection state; the Electron
+  OAuth window is restricted to Google Accounts and JARVIS's local app origin
 
 ### 🧠 Persistent Memory
 - Conversation history and long-term memories are stored separately in SQLite
@@ -235,6 +272,33 @@ JARVIS safely fetches only a small number of distinct public result pages; sites
 may block extraction or return content that cannot be parsed. Failed extraction
 is reported, and sources are never invented.
 
+### Optional Olostep research
+
+Olostep is disabled by default. To enable it, set `OLOSTEP_ENABLED=true` and
+`OLOSTEP_API_KEY` in the backend environment; the key is never returned by
+settings or research endpoints. `search_web` keeps its existing interface and
+uses the keyless search above when Olostep is disabled or unavailable.
+
+Research requests have configurable query, page, time, and credit limits. The
+global credit ceiling applies over a rolling period; the per-task ceiling also
+limits a chat research turn. JARVIS reserves documented estimates before a
+provider request and reconciles them against provider-reported usage when
+available. Estimates and unknown usage are labeled as such; they are not an
+account credit balance. Standard markdown scrape estimates are forecasts, and
+the provider's reported usage is authoritative.
+
+Estimate bases follow the provider documentation: search has a 15-credit base,
+Answers are 20 credits per request, Maps have a 1-credit base plus 1 per each
+additional 1,000 URLs, and Crawls are 1 credit per page. Inline markdown
+extraction and standard scraping use the documented typical 1-credit-per-page
+rate as a forecast, not a guaranteed charge.
+
+Successful provider results may be cached for the configured TTL. Cache entries
+are owner-scoped, expire automatically on lookup, and do not cache asynchronous
+crawl jobs. To opt into the separate live search smoke test, configure the
+backend key and set `OLOSTEP_REAL_PROVIDER_SMOKE=1` before running
+`pytest tests/test_olostep_live_smoke.py`; this makes a real provider request.
+
 ---
 
 ## Environment Variables
@@ -261,6 +325,13 @@ is reported, and sources are never invented.
 | `SEARCH_PROVIDER` | Keyless HTML search (`duckduckgo` or `custom`) | `duckduckgo` |
 | `SEARCH_ENGINE_URL` | Search URL with `{query}` placeholder | DuckDuckGo HTML |
 | `SEARCH_TIMEOUT_SECONDS` | Search request timeout (1–60 seconds) | `10` |
+| `OLOSTEP_ENABLED` | Enable the optional Olostep provider | `false` |
+| `OLOSTEP_API_KEY` | Backend-only Olostep API credential | (unset) |
+| `OLOSTEP_TIMEOUT_SECONDS` | Maximum provider request timeout | `60` |
+| `OLOSTEP_GLOBAL_CREDIT_BUDGET` | Configured rolling global usage ceiling | `1000` |
+| `OLOSTEP_TASK_CREDIT_BUDGET` | Configured per-chat-task usage ceiling | `50` |
+| `OLOSTEP_GLOBAL_BUDGET_PERIOD_DAYS` | Rolling global budget window | `30` |
+| `OLOSTEP_CACHE_TTL_SECONDS` | Cache lifetime; `0` disables caching | `900` |
 | `JARVIS_WORKSPACE` | Workspace for file operations | `~/JarvisWorkspace` |
 | `ALLOWED_DIRS` | Directories the AI can access | `~/Documents,~/Desktop` |
 | `LOG_LEVEL` | Logging level | `INFO` |
@@ -282,6 +353,20 @@ npm run build
 ```
 
 The frontend package does not currently define a separate automated test runner.
+
+### Full-stack Windows Electron E2E
+```powershell
+Set-Location C:\Jarvis
+.\backend\.venv\Scripts\python.exe .\backend\scripts\run_e2e.py
+```
+
+This runs the backend suite and a native Electron journey using temporary
+database and user-data directories. It requires Windows, Node/Electron, installed
+Playwright Chromium, and unused loopback ports 3000 and 8000. The E2E runner
+selects an available CDP port dynamically. Provider
+requests are mocked or blocked; it does not verify live Google or Stripe
+behavior. See [integration testing](docs/INTEGRATION_TESTING.md) for provider
+setup and test boundaries.
 
 ### Windows Installer Build
 ```powershell
@@ -331,6 +416,11 @@ jarvis/
 ├── package.json              # Root Electron config
 └── README.md
 ```
+
+See the [architecture overview](docs/ARCHITECTURE.md) for component boundaries,
+workflow, approval, authentication, and provider flows. The [A3 compliance
+report](docs/FINAL_A3_COMPLIANCE_REPORT.md) distinguishes local tests from
+provider verification.
 
 ---
 
@@ -382,6 +472,22 @@ environment, never in frontend files.
 
 ## Known Limitations
 
+- Google OAuth, Gmail, and Calendar still need real development credentials and
+  a user-authorized test account for provider verification
+- Stripe test mode, webhook verification, external booking, and external form
+  submission have not been verified against live sandbox providers
+- Stripe Checkout and verification reject `sk_live_...` keys; only test-mode
+  keys are accepted. Signed webhook and cumulative spending controls have local
+  regression coverage but no provider test-mode credentials were available.
+  An in-process background worker retries uncertain outcomes with persisted
+  leases and bounded backoff; exhausted jobs keep their reservation for review
+- Workflow scheduling is in-process; distributed workers and exactly-once
+  external-provider execution are not provided
+- Daily financial limits aggregate paid-today amounts and outstanding approved
+  sessions, including sessions started on a prior day. Uncertain Checkout
+  outcomes retain the reservation and may continue limiting spending until
+  resolved. The Payments panel shows background-job status and manual review
+  remains available when automatic retries are exhausted
 - Voice features require additional setup (faster-whisper model download, piper installation)
 - Wake-word detection is optional, disabled by default, and requires microphone
   permissions plus a one-time model download

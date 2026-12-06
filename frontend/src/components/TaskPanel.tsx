@@ -3,14 +3,20 @@ import type { Task, TaskStep } from '../types';
 
 interface Props {
   tasks: Task[];
+  loading?: boolean;
+  error?: string;
 }
 
-export default function TaskPanel({ tasks }: Props) {
+export default function TaskPanel({ tasks, loading = false, error }: Props) {
   return (
     <div className="glass-panel p-4 h-full overflow-y-auto scrollbar-thin">
       <span className="text-xs font-mono text-jarvis-muted tracking-wider">TASK ACTIVITY</span>
 
-      {tasks.length === 0 ? (
+      {error ? (
+        <div role="alert" className="mt-4 text-xs text-jarvis-error">{error}</div>
+      ) : loading ? (
+        <div role="status" className="mt-4 text-center text-xs text-jarvis-muted">Loading task activity...</div>
+      ) : tasks.length === 0 ? (
         <div className="mt-4 text-center text-jarvis-muted/40 text-xs">
           <Clock size={20} className="mx-auto mb-2 opacity-30" />
           No active tasks
@@ -54,6 +60,11 @@ function StatusBadge({ status }: { status: string }) {
     failed: 'text-jarvis-error bg-jarvis-error/10',
     pending: 'text-jarvis-muted bg-white/5',
     cancelled: 'text-jarvis-warning bg-jarvis-warning/10',
+    awaiting_approval: 'text-jarvis-warning bg-jarvis-warning/10',
+    recovery_pending: 'text-jarvis-cyan bg-jarvis-cyan/10',
+    recovery_review_required: 'text-jarvis-warning bg-jarvis-warning/10',
+    paused: 'text-jarvis-muted bg-white/5',
+    blocked: 'text-jarvis-error bg-jarvis-error/10',
   };
   return (
     <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono ${styles[status] || styles.pending}`}>

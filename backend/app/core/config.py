@@ -4,10 +4,11 @@ All environment variables are loaded here.
 """
 
 import os
+import ipaddress
 from pathlib import Path
 from typing import Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +65,18 @@ class Settings(BaseSettings):
     search_engine_url: str = "https://html.duckduckgo.com/html/?q={query}"
     search_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 
+    # Olostep is opt-in. Credentials are only read by the backend.
+    olostep_enabled: bool = False
+    olostep_api_key: Optional[str] = None
+    olostep_timeout_seconds: float = Field(default=60.0, gt=0, le=180)
+    olostep_max_queries_per_task: int = Field(default=3, ge=1, le=10)
+    olostep_max_pages_per_task: int = Field(default=12, ge=1, le=100)
+    olostep_task_timeout_seconds: int = Field(default=180, ge=10, le=600)
+    olostep_global_credit_budget: int = Field(default=1000, ge=1)
+    olostep_task_credit_budget: int = Field(default=50, ge=1)
+    olostep_global_budget_period_days: int = Field(default=30, ge=1, le=365)
+    olostep_cache_ttl_seconds: int = Field(default=900, ge=0, le=86400)
+
     # Database
     database_url: str = "sqlite+aiosqlite:///./data/jarvis.db"
     database_path: str = str(Path(__file__).resolve().parent.parent.parent / "data" / "jarvis.db")
@@ -78,6 +91,19 @@ class Settings(BaseSettings):
     wake_word_model: str = "hey_jarvis"
     wake_word_threshold: float = Field(default=0.5, ge=0.1, le=1)
     wake_word_cooldown_seconds: float = Field(default=5.0, ge=1, le=60)
+
+    # Google OAuth integrations (credentials are required per installation).
+    google_client_id: Optional[str] = None
+    google_client_secret: Optional[str] = None
+    google_redirect_uri: str = "http://127.0.0.1:8000/api/integrations/google/callback"
+    google_token_encryption_key: Optional[str] = None
+    stripe_secret_key: Optional[str] = None
+    stripe_webhook_secret: Optional[str] = None
+    saucedemo_username: Optional[SecretStr] = None
+    saucedemo_password: Optional[SecretStr] = None
+    payment_currency: str = "USD"
+    stripe_reconciliation_interval_seconds: int = Field(default=10, ge=1, le=300)
+    stripe_reconciliation_max_attempts: int = Field(default=8, ge=1, le=20)
 
     # Security
     allowed_directories: str = str(Path.home())
@@ -107,6 +133,14 @@ class Settings(BaseSettings):
             return False
         return True
 
+    @property
+    def has_olostep_key(self) -> bool:
+        """Check whether a non-placeholder Olostep API key is configured."""
+        if not self.olostep_api_key or not self.olostep_api_key.strip():
+            return False
+        key = self.olostep_api_key.strip().lower()
+        return key not in {"your-key", "your-olostep-api-key", "changeme"}
+
     @field_validator("search_provider")
     @classmethod
     def validate_search_provider(cls, value: str) -> str:
@@ -116,6 +150,19 @@ class Settings(BaseSettings):
         if normalized not in {"duckduckgo", "custom"}:
             raise ValueError("SEARCH_PROVIDER must be either 'duckduckgo' or 'custom'.")
         return normalized
+
+    @field_validator("host")
+    @classmethod
+    def require_loopback_backend(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized == "localhost":
+            return normalized
+        try:
+            if ipaddress.ip_address(normalized).is_loopback:
+                return normalized
+        except ValueError:
+            pass
+        raise ValueError("JARVIS backend must bind to a loopback address for local authentication")
 
 
 # Singleton settings instance

@@ -1,26 +1,110 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
 import ConversationsPage from './pages/ConversationsPage';
 import AutomationPage from './pages/AutomationPage';
 import MemoryPage from './pages/MemoryPage';
 import SystemMonitorPage from './pages/SystemMonitorPage';
 import SettingsPage from './pages/SettingsPage';
+import AuthGate from './components/AuthGate';
 
 export default function App() {
+  const [automationStatus, setAutomationStatus] = useState<{
+    state: 'idle' | 'running' | 'completed' | 'failed';
+    command?: string;
+    error?: string;
+  }>({ state: 'idle' });
+
   return (
-    <BrowserRouter>
-      <BackendStatusNotice />
-      <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/conversations" element={<ConversationsPage />} />
-        <Route path="/automation" element={<AutomationPage />} />
-        <Route path="/memory" element={<MemoryPage />} />
-        <Route path="/system" element={<SystemMonitorPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-      </Routes>
-    </BrowserRouter>
+    <AuthGate>
+      <BrowserRouter>
+        <BackendStatusNotice />
+        <RendererAutomationBridge onStatus={setAutomationStatus} />
+        {automationStatus.state !== 'idle' && (
+          <div
+            aria-live="polite"
+            className={`fixed top-3 right-4 z-50 rounded border px-3 py-2 text-xs ${
+              automationStatus.state === 'failed'
+                ? 'border-jarvis-error/50 bg-jarvis-bg text-jarvis-error'
+                : 'border-jarvis-cyan/40 bg-jarvis-bg text-jarvis-cyan'
+            }`}
+            role={automationStatus.state === 'failed' ? 'alert' : 'status'}
+          >
+            Renderer automation {automationStatus.state}
+            {automationStatus.error ? `: ${automationStatus.error}` : ''}
+          </div>
+        )}
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/conversations" element={<ConversationsPage />} />
+          <Route path="/automation" element={<AutomationPage />} />
+          <Route path="/memory" element={<MemoryPage />} />
+          <Route path="/system" element={<SystemMonitorPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthGate>
   );
+}
+
+function RendererAutomationBridge({
+  onStatus,
+}: {
+  onStatus: (status: {
+    state: 'idle' | 'running' | 'completed' | 'failed';
+    command?: string;
+    error?: string;
+  }) => void;
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [pendingNavigation, setPendingNavigation] = useState<{
+    requestId: string;
+    destination: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.onRendererAutomationRequest || !api.onRendererAutomationStatus) return;
+    const removeRequestListener = api.onRendererAutomationRequest(request => {
+      const routes: Record<string, string> = {
+        'navigate-dashboard': '/',
+        'navigate-automation': '/automation',
+      };
+      const destination = routes[request.command];
+      if (!destination) {
+        void api.acknowledgeRendererAutomation?.(request.requestId, false, 'Navigation is not allowlisted.');
+        return;
+      }
+      try {
+        navigate(destination);
+        setPendingNavigation({ requestId: request.requestId, destination });
+      } catch (error) {
+        void api.acknowledgeRendererAutomation?.(
+          request.requestId,
+          false,
+          error instanceof Error ? error.message : 'Navigation failed.',
+        );
+      }
+    });
+    const removeStatusListener = api.onRendererAutomationStatus(onStatus);
+    void api.getRendererAutomationStatus?.().then(onStatus);
+    return () => {
+      removeRequestListener();
+      removeStatusListener();
+    };
+  }, [navigate, onStatus]);
+
+  useEffect(() => {
+    if (!pendingNavigation || location.pathname !== pendingNavigation.destination) return;
+    void window.electronAPI?.acknowledgeRendererAutomation?.(
+      pendingNavigation.requestId,
+      true,
+    );
+    setPendingNavigation(null);
+  }, [location.pathname, pendingNavigation]);
+
+  return null;
 }
 
 function BackendStatusNotice() {

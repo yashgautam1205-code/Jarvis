@@ -10,6 +10,10 @@
   ],
   "extraResources": [
     {
+      "from": "frontend/dist",
+      "to": "frontend/dist"
+    },
+    {
       "from": "backend",
       "to": "backend",
       "filter": [
@@ -17,6 +21,8 @@
         "!**/.venv/**",
         "!**/data/**",
         "!**/tests/**",
+        "!**/.pytest_cache",
+        "!**/.pytest_cache/**",
         "!**/__pycache__/**",
         "!**/.env",
         "!**/.env.*",

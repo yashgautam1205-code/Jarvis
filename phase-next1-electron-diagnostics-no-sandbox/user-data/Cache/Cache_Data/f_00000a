@@ -1,0 +1,255 @@
+import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext("/src/pages/SystemMonitorPage.tsx");import __vite__cjsImport0_react_jsxDevRuntime from "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=69e54831"; const jsxDEV = __vite__cjsImport0_react_jsxDevRuntime["jsxDEV"];
+import * as RefreshRuntime from "/@react-refresh";
+const inWebWorker = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope;
+let prevRefreshReg;
+let prevRefreshSig;
+if (import.meta.hot && !inWebWorker) {
+  if (!window.$RefreshReg$) {
+    throw new Error(
+      "@vitejs/plugin-react can't detect preamble. Something is wrong."
+    );
+  }
+  prevRefreshReg = window.$RefreshReg$;
+  prevRefreshSig = window.$RefreshSig$;
+  window.$RefreshReg$ = RefreshRuntime.getRefreshReg("C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx");
+  window.$RefreshSig$ = RefreshRuntime.createSignatureFunctionForTransform;
+}
+var _s = $RefreshSig$();
+import TopBar from "/src/components/TopBar.tsx";
+import Sidebar from "/src/components/Sidebar.tsx";
+import GridBackground from "/src/components/GridBackground.tsx";
+import GaugeRing from "/src/components/GaugeRing.tsx";
+import { useSystemMetrics } from "/src/hooks/useSystemMetrics.ts";
+import { useSettings } from "/src/hooks/useSettings.ts";
+import { Cpu, MemoryStick, HardDrive, Wifi, Battery, Clock } from "/node_modules/.vite/deps/lucide-react.js?v=69e54831";
+export default function SystemMonitorPage() {
+  _s();
+  const { metrics, connected } = useSystemMetrics(2e3);
+  const { settings } = useSettings();
+  return /* @__PURE__ */ jsxDEV("div", { className: "flex flex-col h-screen bg-jarvis-bg overflow-hidden relative", children: [
+    /* @__PURE__ */ jsxDEV(GridBackground, {}, void 0, false, {
+      fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+      lineNumber: 34,
+      columnNumber: 7
+    }, this),
+    /* @__PURE__ */ jsxDEV(TopBar, { connected, aiAvailable: settings.ai_available, aiModel: settings.ai_model }, void 0, false, {
+      fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+      lineNumber: 35,
+      columnNumber: 7
+    }, this),
+    /* @__PURE__ */ jsxDEV("div", { className: "flex flex-1 overflow-hidden relative z-10", children: [
+      /* @__PURE__ */ jsxDEV(Sidebar, {}, void 0, false, {
+        fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+        lineNumber: 37,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("div", { className: "flex-1 p-6 overflow-y-auto scrollbar-thin", children: [
+        /* @__PURE__ */ jsxDEV("h1", { className: "text-lg font-semibold text-jarvis-text mb-1", children: "System Monitor" }, void 0, false, {
+          fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+          lineNumber: 39,
+          columnNumber: 11
+        }, this),
+        /* @__PURE__ */ jsxDEV("p", { className: "text-xs text-jarvis-muted mb-6", children: "Real-time system performance metrics" }, void 0, false, {
+          fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+          lineNumber: 40,
+          columnNumber: 11
+        }, this),
+        /* @__PURE__ */ jsxDEV("div", { className: "grid grid-cols-2 md:grid-cols-4 gap-6 mb-8", children: [
+          /* @__PURE__ */ jsxDEV("div", { className: "glass-panel p-6 flex flex-col items-center", children: /* @__PURE__ */ jsxDEV(GaugeRing, { value: metrics.cpu, size: 120, strokeWidth: 6, label: "CPU Usage" }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 45,
+            columnNumber: 15
+          }, this) }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 44,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV("div", { className: "glass-panel p-6 flex flex-col items-center", children: /* @__PURE__ */ jsxDEV(GaugeRing, { value: metrics.memory, size: 120, strokeWidth: 6, label: "RAM Usage" }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 48,
+            columnNumber: 15
+          }, this) }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 47,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV("div", { className: "glass-panel p-6 flex flex-col items-center", children: /* @__PURE__ */ jsxDEV(GaugeRing, { value: metrics.disk, size: 120, strokeWidth: 6, label: "Disk Usage" }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 51,
+            columnNumber: 15
+          }, this) }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 50,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV("div", { className: "glass-panel p-6 flex flex-col items-center", children: /* @__PURE__ */ jsxDEV(
+            GaugeRing,
+            {
+              value: metrics.battery ?? 0,
+              size: 120,
+              strokeWidth: 6,
+              label: metrics.battery !== null ? metrics.batteryCharging ? "Charging" : "Battery" : "AC Power",
+              color: "#00FF88"
+            },
+            void 0,
+            false,
+            {
+              fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+              lineNumber: 54,
+              columnNumber: 15
+            },
+            this
+          ) }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 53,
+            columnNumber: 13
+          }, this)
+        ] }, void 0, true, {
+          fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+          lineNumber: 43,
+          columnNumber: 11
+        }, this),
+        /* @__PURE__ */ jsxDEV("div", { className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4", children: [
+          /* @__PURE__ */ jsxDEV(DetailCard, { icon: Cpu, title: "CPU", items: [
+            { label: "Usage", value: `${metrics.cpu.toFixed(1)}%` }
+          ] }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 65,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV(DetailCard, { icon: MemoryStick, title: "Memory", items: [
+            { label: "Used", value: `${metrics.memoryUsedGB} GB` },
+            { label: "Total", value: `${metrics.memoryTotalGB} GB` },
+            { label: "Usage", value: `${metrics.memory.toFixed(1)}%` }
+          ] }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 68,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV(DetailCard, { icon: HardDrive, title: "Storage", items: [
+            { label: "Usage", value: `${metrics.disk.toFixed(1)}%` }
+          ] }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 73,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV(DetailCard, { icon: Wifi, title: "Network", items: [
+            { label: "Sent", value: `${metrics.networkSent} MB` },
+            { label: "Received", value: `${metrics.networkRecv} MB` },
+            { label: "Status", value: connected ? "Connected" : "Offline" }
+          ] }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 76,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV(DetailCard, { icon: Battery, title: "Battery", items: [
+            { label: "Level", value: metrics.battery !== null ? `${metrics.battery}%` : "N/A" },
+            { label: "Charging", value: metrics.batteryCharging ? "Yes" : "No" }
+          ] }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 81,
+            columnNumber: 13
+          }, this),
+          /* @__PURE__ */ jsxDEV(DetailCard, { icon: Clock, title: "System", items: [
+            { label: "Uptime", value: metrics.uptime },
+            { label: "Backend", value: connected ? "Online" : "Offline" }
+          ] }, void 0, false, {
+            fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+            lineNumber: 85,
+            columnNumber: 13
+          }, this)
+        ] }, void 0, true, {
+          fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+          lineNumber: 64,
+          columnNumber: 11
+        }, this)
+      ] }, void 0, true, {
+        fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+        lineNumber: 38,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+      lineNumber: 36,
+      columnNumber: 7
+    }, this)
+  ] }, void 0, true, {
+    fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+    lineNumber: 33,
+    columnNumber: 5
+  }, this);
+}
+_s(SystemMonitorPage, "iDDXimHaTn5SkNUG0Pby+ge/5ks=", false, function() {
+  return [useSystemMetrics, useSettings];
+});
+_c = SystemMonitorPage;
+function DetailCard({
+  icon: Icon,
+  title,
+  items
+}) {
+  return /* @__PURE__ */ jsxDEV("div", { className: "glass-panel p-4", children: [
+    /* @__PURE__ */ jsxDEV("div", { className: "flex items-center gap-2 mb-3 pb-2 border-b border-jarvis-border", children: [
+      /* @__PURE__ */ jsxDEV(Icon, { size: 14, className: "text-jarvis-cyan" }, void 0, false, {
+        fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+        lineNumber: 102,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("span", { className: "text-xs font-mono text-jarvis-muted tracking-wider", children: title.toUpperCase() }, void 0, false, {
+        fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+        lineNumber: 103,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+      lineNumber: 101,
+      columnNumber: 7
+    }, this),
+    /* @__PURE__ */ jsxDEV("div", { className: "space-y-2", children: items.map(
+      (item) => /* @__PURE__ */ jsxDEV("div", { className: "flex items-center justify-between text-xs", children: [
+        /* @__PURE__ */ jsxDEV("span", { className: "text-jarvis-muted", children: item.label }, void 0, false, {
+          fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+          lineNumber: 108,
+          columnNumber: 13
+        }, this),
+        /* @__PURE__ */ jsxDEV("span", { className: "font-mono text-jarvis-text", children: item.value }, void 0, false, {
+          fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+          lineNumber: 109,
+          columnNumber: 13
+        }, this)
+      ] }, item.label, true, {
+        fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+        lineNumber: 107,
+        columnNumber: 9
+      }, this)
+    ) }, void 0, false, {
+      fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+      lineNumber: 105,
+      columnNumber: 7
+    }, this)
+  ] }, void 0, true, {
+    fileName: "C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx",
+    lineNumber: 100,
+    columnNumber: 5
+  }, this);
+}
+_c2 = DetailCard;
+var _c, _c2;
+$RefreshReg$(_c, "SystemMonitorPage");
+$RefreshReg$(_c2, "DetailCard");
+if (import.meta.hot && !inWebWorker) {
+  window.$RefreshReg$ = prevRefreshReg;
+  window.$RefreshSig$ = prevRefreshSig;
+}
+if (import.meta.hot && !inWebWorker) {
+  RefreshRuntime.__hmr_import(import.meta.url).then((currentExports) => {
+    RefreshRuntime.registerExportsForReactRefresh("C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx", currentExports);
+    import.meta.hot.accept((nextExports) => {
+      if (!nextExports) return;
+      const invalidateMessage = RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate("C:/Jarvis/frontend/src/pages/SystemMonitorPage.tsx", currentExports, nextExports);
+      if (invalidateMessage) import.meta.hot.invalidate(invalidateMessage);
+    });
+  });
+}
+
+//# sourceMappingURL=data:application/json;base64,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O0FBQUEsV0FPQTtBQUFBLE9BWkY7QUFBQTtBQUFBO0FBQUE7QUFBQSxTQWFBO0FBRUo7QUFBQ2dCLE1BbkJRUjtBQUFVLElBQUFTLElBQUFEO0FBQUEsYUFBQUMsSUFBQTtBQUFBLGFBQUFELEtBQUEiLCJuYW1lcyI6WyJUb3BCYXIiLCJTaWRlYmFyIiwiR3JpZEJhY2tncm91bmQiLCJHYXVnZVJpbmciLCJ1c2VTeXN0ZW1NZXRyaWNzIiwidXNlU2V0dGluZ3MiLCJDcHUiLCJNZW1vcnlTdGljayIsIkhhcmREcml2ZSIsIldpZmkiLCJCYXR0ZXJ5IiwiQ2xvY2siLCJTeXN0ZW1Nb25pdG9yUGFnZSIsIl9zIiwibWV0cmljcyIsImNvbm5lY3RlZCIsInNldHRpbmdzIiwiYWlfYXZhaWxhYmxlIiwiYWlfbW9kZWwiLCJjcHUiLCJtZW1vcnkiLCJkaXNrIiwiYmF0dGVyeSIsImJhdHRlcnlDaGFyZ2luZyIsImxhYmVsIiwidmFsdWUiLCJ0b0ZpeGVkIiwibWVtb3J5VXNlZEdCIiwibWVtb3J5VG90YWxHQiIsIm5ldHdvcmtTZW50IiwibmV0d29ya1JlY3YiLCJ1cHRpbWUiLCJEZXRhaWxDYXJkIiwiaWNvbiIsIkljb24iLCJ0aXRsZSIsIml0ZW1zIiwidG9VcHBlckNhc2UiLCJtYXAiLCJpdGVtIiwiX2MyIiwiX2MiXSwiaWdub3JlTGlzdCI6W10sInNvdXJjZXMiOlsiU3lzdGVtTW9uaXRvclBhZ2UudHN4Il0sInNvdXJjZXNDb250ZW50IjpbImltcG9ydCBUb3BCYXIgZnJvbSAnLi4vY29tcG9uZW50cy9Ub3BCYXInO1xyXG5pbXBvcnQgU2lkZWJhciBmcm9tICcuLi9jb21wb25lbnRzL1NpZGViYXInO1xyXG5pbXBvcnQgR3JpZEJhY2tncm91bmQgZnJvbSAnLi4vY29tcG9uZW50cy9HcmlkQmFja2dyb3VuZCc7XHJcbmltcG9ydCBHYXVnZVJpbmcgZnJvbSAnLi4vY29tcG9uZW50cy9HYXVnZVJpbmcnO1xyXG5pbXBvcnQgeyB1c2VTeXN0ZW1NZXRyaWNzIH0gZnJvbSAnLi4vaG9va3MvdXNlU3lzdGVtTWV0cmljcyc7XHJcbmltcG9ydCB7IHVzZVNldHRpbmdzIH0gZnJvbSAnLi4vaG9va3MvdXNlU2V0dGluZ3MnO1xyXG5pbXBvcnQgeyBDcHUsIE1lbW9yeVN0aWNrLCBIYXJkRHJpdmUsIFdpZmksIEJhdHRlcnksIENsb2NrLCBBY3Rpdml0eSB9IGZyb20gJ2x1Y2lkZS1yZWFjdCc7XHJcblxyXG5leHBvcnQgZGVmYXVsdCBmdW5jdGlvbiBTeXN0ZW1Nb25pdG9yUGFnZSgpIHtcclxuICBjb25zdCB7IG1ldHJpY3MsIGNvbm5lY3RlZCB9ID0gdXNlU3lzdGVtTWV0cmljcygyMDAwKTtcclxuICBjb25zdCB7IHNldHRpbmdzIH0gPSB1c2VTZXR0aW5ncygpO1xyXG5cclxuICByZXR1cm4gKFxyXG4gICAgPGRpdiBjbGFzc05hbWU9XCJmbGV4IGZsZXgtY29sIGgtc2NyZWVuIGJnLWphcnZpcy1iZyBvdmVyZmxvdy1oaWRkZW4gcmVsYXRpdmVcIj5cclxuICAgICAgPEdyaWRCYWNrZ3JvdW5kIC8+XHJcbiAgICAgIDxUb3BCYXIgY29ubmVjdGVkPXtjb25uZWN0ZWR9IGFpQXZhaWxhYmxlPXtzZXR0aW5ncy5haV9hdmFpbGFibGV9IGFpTW9kZWw9e3NldHRpbmdzLmFpX21vZGVsfSAvPlxyXG4gICAgICA8ZGl2IGNsYXNzTmFtZT1cImZsZXggZmxleC0xIG92ZXJmbG93LWhpZGRlbiByZWxhdGl2ZSB6LTEwXCI+XHJcbiAgICAgICAgPFNpZGViYXIgLz5cclxuICAgICAgICA8ZGl2IGNsYXNzTmFtZT1cImZsZXgtMSBwLTYgb3ZlcmZsb3cteS1hdXRvIHNjcm9sbGJhci10aGluXCI+XHJcbiAgICAgICAgICA8aDEgY2xhc3NOYW1lPVwidGV4dC1sZyBmb250LXNlbWlib2xkIHRleHQtamFydmlzLXRleHQgbWItMVwiPlN5c3RlbSBNb25pdG9yPC9oMT5cclxuICAgICAgICAgIDxwIGNsYXNzTmFtZT1cInRleHQteHMgdGV4dC1qYXJ2aXMtbXV0ZWQgbWItNlwiPlJlYWwtdGltZSBzeXN0ZW0gcGVyZm9ybWFuY2UgbWV0cmljczwvcD5cclxuXHJcbiAgICAgICAgICB7LyogTWFpbiBnYXVnZXMgKi99XHJcbiAgICAgICAgICA8ZGl2IGNsYXNzTmFtZT1cImdyaWQgZ3JpZC1jb2xzLTIgbWQ6Z3JpZC1jb2xzLTQgZ2FwLTYgbWItOFwiPlxyXG4gICAgICAgICAgICA8ZGl2IGNsYXNzTmFtZT1cImdsYXNzLXBhbmVsIHAtNiBmbGV4IGZsZXgtY29sIGl0ZW1zLWNlbnRlclwiPlxyXG4gICAgICAgICAgICAgIDxHYXVnZVJpbmcgdmFsdWU9e21ldHJpY3MuY3B1fSBzaXplPXsxMjB9IHN0cm9rZVdpZHRoPXs2fSBsYWJlbD1cIkNQVSBVc2FnZVwiIC8+XHJcbiAgICAgICAgICAgIDwvZGl2PlxyXG4gICAgICAgICAgICA8ZGl2IGNsYXNzTmFtZT1cImdsYXNzLXBhbmVsIHAtNiBmbGV4IGZsZXgtY29sIGl0ZW1zLWNlbnRlclwiPlxyXG4gICAgICAgICAgICAgIDxHYXVnZVJpbmcgdmFsdWU9e21ldHJpY3MubWVtb3J5fSBzaXplPXsxMjB9IHN0cm9rZVdpZHRoPXs2fSBsYWJlbD1cIlJBTSBVc2FnZVwiIC8+XHJcbiAgICAgICAgICAgIDwvZGl2PlxyXG4gICAgICAgICAgICA8ZGl2IGNsYXNzTmFtZT1cImdsYXNzLXBhbmVsIHAtNiBmbGV4IGZsZXgtY29sIGl0ZW1zLWNlbnRlclwiPlxyXG4gICAgICAgICAgICAgIDxHYXVnZVJpbmcgdmFsdWU9e21ldHJpY3MuZGlza30gc2l6ZT17MTIwfSBzdHJva2VXaWR0aD17Nn0gbGFiZWw9XCJEaXNrIFVzYWdlXCIgLz5cclxuICAgICAgICAgICAgPC9kaXY+XHJcbiAgICAgICAgICAgIDxkaXYgY2xhc3NOYW1lPVwiZ2xhc3MtcGFuZWwgcC02IGZsZXggZmxleC1jb2wgaXRlbXMtY2VudGVyXCI+XHJcbiAgICAgICAgICAgICAgPEdhdWdlUmluZ1xyXG4gICAgICAgICAgICAgICAgdmFsdWU9e21ldHJpY3MuYmF0dGVyeSA/PyAwfVxyXG4gICAgICAgICAgICAgICAgc2l6ZT17MTIwfSBzdHJva2VXaWR0aD17Nn1cclxuICAgICAgICAgICAgICAgIGxhYmVsPXttZXRyaWNzLmJhdHRlcnkgIT09IG51bGwgPyAobWV0cmljcy5iYXR0ZXJ5Q2hhcmdpbmcgPyAnQ2hhcmdpbmcnIDogJ0JhdHRlcnknKSA6ICdBQyBQb3dlcid9XHJcbiAgICAgICAgICAgICAgICBjb2xvcj1cIiMwMEZGODhcIlxyXG4gICAgICAgICAgICAgIC8+XHJcbiAgICAgICAgICAgIDwvZGl2PlxyXG4gICAgICAgICAgPC9kaXY+XHJcblxyXG4gICAgICAgICAgey8qIERldGFpbCBjYXJkcyAqL31cclxuICAgICAgICAgIDxkaXYgY2xhc3NOYW1lPVwiZ3JpZCBncmlkLWNvbHMtMSBtZDpncmlkLWNvbHMtMiBsZzpncmlkLWNvbHMtMyBnYXAtNFwiPlxyXG4gICAgICAgICAgICA8RGV0YWlsQ2FyZCBpY29uPXtDcHV9IHRpdGxlPVwiQ1BVXCIgaXRlbXM9e1tcclxuICAgICAgICAgICAgICB7IGxhYmVsOiAnVXNhZ2UnLCB2YWx1ZTogYCR7bWV0cmljcy5jcHUudG9GaXhlZCgxKX0lYCB9LFxyXG4gICAgICAgICAgICBdfSAvPlxyXG4gICAgICAgICAgICA8RGV0YWlsQ2FyZCBpY29uPXtNZW1vcnlTdGlja30gdGl0bGU9XCJNZW1vcnlcIiBpdGVtcz17W1xyXG4gICAgICAgICAgICAgIHsgbGFiZWw6ICdVc2VkJywgdmFsdWU6IGAke21ldHJpY3MubWVtb3J5VXNlZEdCfSBHQmAgfSxcclxuICAgICAgICAgICAgICB7IGxhYmVsOiAnVG90YWwnLCB2YWx1ZTogYCR7bWV0cmljcy5tZW1vcnlUb3RhbEdCfSBHQmAgfSxcclxuICAgICAgICAgICAgICB7IGxhYmVsOiAnVXNhZ2UnLCB2YWx1ZTogYCR7bWV0cmljcy5tZW1vcnkudG9GaXhlZCgxKX0lYCB9LFxyXG4gICAgICAgICAgICBdfSAvPlxyXG4gICAgICAgICAgICA8RGV0YWlsQ2FyZCBpY29uPXtIYXJkRHJpdmV9IHRpdGxlPVwiU3RvcmFnZVwiIGl0ZW1zPXtbXHJcbiAgICAgICAgICAgICAgeyBsYWJlbDogJ1VzYWdlJywgdmFsdWU6IGAke21ldHJpY3MuZGlzay50b0ZpeGVkKDEpfSVgIH0sXHJcbiAgICAgICAgICAgIF19IC8+XHJcbiAgICAgICAgICAgIDxEZXRhaWxDYXJkIGljb249e1dpZml9IHRpdGxlPVwiTmV0d29ya1wiIGl0ZW1zPXtbXHJcbiAgICAgICAgICAgICAgeyBsYWJlbDogJ1NlbnQnLCB2YWx1ZTogYCR7bWV0cmljcy5uZXR3b3JrU2VudH0gTUJgIH0sXHJcbiAgICAgICAgICAgICAgeyBsYWJlbDogJ1JlY2VpdmVkJywgdmFsdWU6IGAke21ldHJpY3MubmV0d29ya1JlY3Z9IE1CYCB9LFxyXG4gICAgICAgICAgICAgIHsgbGFiZWw6ICdTdGF0dXMnLCB2YWx1ZTogY29ubmVjdGVkID8gJ0Nvbm5lY3RlZCcgOiAnT2ZmbGluZScgfSxcclxuICAgICAgICAgICAgXX0gLz5cclxuICAgICAgICAgICAgPERldGFpbENhcmQgaWNvbj17QmF0dGVyeX0gdGl0bGU9XCJCYXR0ZXJ5XCIgaXRlbXM9e1tcclxuICAgICAgICAgICAgICB7IGxhYmVsOiAnTGV2ZWwnLCB2YWx1ZTogbWV0cmljcy5iYXR0ZXJ5ICE9PSBudWxsID8gYCR7bWV0cmljcy5iYXR0ZXJ5fSVgIDogJ04vQScgfSxcclxuICAgICAgICAgICAgICB7IGxhYmVsOiAnQ2hhcmdpbmcnLCB2YWx1ZTogbWV0cmljcy5iYXR0ZXJ5Q2hhcmdpbmcgPyAnWWVzJyA6ICdObycgfSxcclxuICAgICAgICAgICAgXX0gLz5cclxuICAgICAgICAgICAgPERldGFpbENhcmQgaWNvbj17Q2xvY2t9IHRpdGxlPVwiU3lzdGVtXCIgaXRlbXM9e1tcclxuICAgICAgICAgICAgICB7IGxhYmVsOiAnVXB0aW1lJywgdmFsdWU6IG1ldHJpY3MudXB0aW1lIH0sXHJcbiAgICAgICAgICAgICAgeyBsYWJlbDogJ0JhY2tlbmQnLCB2YWx1ZTogY29ubmVjdGVkID8gJ09ubGluZScgOiAnT2ZmbGluZScgfSxcclxuICAgICAgICAgICAgXX0gLz5cclxuICAgICAgICAgIDwvZGl2PlxyXG4gICAgICAgIDwvZGl2PlxyXG4gICAgICA8L2Rpdj5cclxuICAgIDwvZGl2PlxyXG4gICk7XHJcbn1cclxuXHJcbmZ1bmN0aW9uIERldGFpbENhcmQoeyBpY29uOiBJY29uLCB0aXRsZSwgaXRlbXMgfToge1xyXG4gIGljb246IGFueTsgdGl0bGU6IHN0cmluZzsgaXRlbXM6IHsgbGFiZWw6IHN0cmluZzsgdmFsdWU6IHN0cmluZyB9W107XHJcbn0pIHtcclxuICByZXR1cm4gKFxyXG4gICAgPGRpdiBjbGFzc05hbWU9XCJnbGFzcy1wYW5lbCBwLTRcIj5cclxuICAgICAgPGRpdiBjbGFzc05hbWU9XCJmbGV4IGl0ZW1zLWNlbnRlciBnYXAtMiBtYi0zIHBiLTIgYm9yZGVyLWIgYm9yZGVyLWphcnZpcy1ib3JkZXJcIj5cclxuICAgICAgICA8SWNvbiBzaXplPXsxNH0gY2xhc3NOYW1lPVwidGV4dC1qYXJ2aXMtY3lhblwiIC8+XHJcbiAgICAgICAgPHNwYW4gY2xhc3NOYW1lPVwidGV4dC14cyBmb250LW1vbm8gdGV4dC1qYXJ2aXMtbXV0ZWQgdHJhY2tpbmctd2lkZXJcIj57dGl0bGUudG9VcHBlckNhc2UoKX08L3NwYW4+XHJcbiAgICAgIDwvZGl2PlxyXG4gICAgICA8ZGl2IGNsYXNzTmFtZT1cInNwYWNlLXktMlwiPlxyXG4gICAgICAgIHtpdGVtcy5tYXAoaXRlbSA9PiAoXHJcbiAgICAgICAgICA8ZGl2IGtleT17aXRlbS5sYWJlbH0gY2xhc3NOYW1lPVwiZmxleCBpdGVtcy1jZW50ZXIganVzdGlmeS1iZXR3ZWVuIHRleHQteHNcIj5cclxuICAgICAgICAgICAgPHNwYW4gY2xhc3NOYW1lPVwidGV4dC1qYXJ2aXMtbXV0ZWRcIj57aXRlbS5sYWJlbH08L3NwYW4+XHJcbiAgICAgICAgICAgIDxzcGFuIGNsYXNzTmFtZT1cImZvbnQtbW9ubyB0ZXh0LWphcnZpcy10ZXh0XCI+e2l0ZW0udmFsdWV9PC9zcGFuPlxyXG4gICAgICAgICAgPC9kaXY+XHJcbiAgICAgICAgKSl9XHJcbiAgICAgIDwvZGl2PlxyXG4gICAgPC9kaXY+XHJcbiAgKTtcclxufVxyXG4iXSwiZmlsZSI6IkM6L0phcnZpcy9mcm9udGVuZC9zcmMvcGFnZXMvU3lzdGVtTW9uaXRvclBhZ2UudHN4In0=

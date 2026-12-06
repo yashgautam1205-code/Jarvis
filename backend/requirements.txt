@@ -18,3 +18,8 @@ piper-tts>=1.2,<2
 openwakeword>=0.6.0,<1
 sounddevice>=0.4.6,<1
 winrt-Windows.Media.Control>=3.0.0; sys_platform == "win32"
+cryptography>=43,<46
+argon2-cffi>=23.1,<26
+pypdf>=5,<7
+playwright>=1.48,<2
+tzdata>=2024.1

@@ -35,6 +35,9 @@ ALLOWED_ACTIONS: set[str] = {
     "launch_app", "open_url", "read_file", "write_file", "list_directory",
     "get_system_info", "get_time", "get_date", "search_web", "search_music", "control_media",
     "create_directory", "get_file_info",
+    "olostep_search", "olostep_scrape", "olostep_answer", "olostep_map", "olostep_crawl",
+    "saucedemo_catalog", "automationexercise_search", "restfulbooker_lookup",
+    "blazedemo_search",
 }
 
 

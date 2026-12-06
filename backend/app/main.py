@@ -2,10 +2,15 @@
 JARVIS AI Desktop Assistant — FastAPI Application Entry Point.
 """
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends
+from pathlib import Path
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.database import async_session_factory, init_db, close_db
@@ -18,6 +23,12 @@ from app.api.settings import router as settings_router
 from app.api.memory import router as memory_router
 from app.api.tools import router as tools_router
 from app.api.voice import router as voice_router
+from app.api.chief_of_staff import router as chief_of_staff_router
+from app.api.google import router as google_router
+from app.core.workflow_scheduler import workflow_scheduler
+from app.core.payment_reconciliation_worker import stripe_reconciliation_worker
+from app.api.browser import router as browser_router
+from app.security.auth import router as auth_router, require_current_user
 from app.voice.wake_word import wake_word_service
 from app.api.settings import SettingsUpdate, apply_runtime_setting
 from app.memory.repository import SettingsRepository
@@ -40,8 +51,12 @@ async def lifespan(app: FastAPI):
             continue
         apply_runtime_setting(validated.key, validated.value)
     wake_word_service.start()
+    workflow_scheduler.start()
+    stripe_reconciliation_worker.start()
     yield
     logger.info("Shutting down...")
+    await workflow_scheduler.stop()
+    await stripe_reconciliation_worker.stop()
     wake_word_service.stop()
     await close_db()
 
@@ -63,9 +78,33 @@ app.add_middleware(
 
 # Include routers
 app.include_router(health_router, prefix="/api", tags=["Health"])
-app.include_router(chat_router, prefix="/api", tags=["Chat"])
-app.include_router(system_router, prefix="/api", tags=["System"])
-app.include_router(settings_router, prefix="/api", tags=["Settings"])
-app.include_router(memory_router, prefix="/api", tags=["Memory"])
-app.include_router(tools_router, prefix="/api", tags=["Tools"])
+app.include_router(auth_router, prefix="/api", tags=["Authentication"])
+protected = [Depends(require_current_user)]
+app.include_router(chat_router, prefix="/api", tags=["Chat"], dependencies=protected)
+app.include_router(system_router, prefix="/api", tags=["System"], dependencies=protected)
+app.include_router(settings_router, prefix="/api", tags=["Settings"], dependencies=protected)
+app.include_router(memory_router, prefix="/api", tags=["Memory"], dependencies=protected)
+app.include_router(tools_router, prefix="/api", tags=["Tools"], dependencies=protected)
 app.include_router(voice_router, prefix="/api", tags=["Voice"])
+app.include_router(chief_of_staff_router, prefix="/api", tags=["Chief of Staff"], dependencies=protected)
+app.include_router(google_router, prefix="/api", tags=["Google Integrations"], dependencies=protected)
+app.include_router(browser_router, prefix="/api", tags=["Browser Automation"], dependencies=protected)
+
+
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404 or scope.get("path", "").startswith("/api/"):
+                raise
+            return await super().get_response("index.html", scope)
+
+
+frontend_dist = (
+    Path(os.environ["JARVIS_FRONTEND_DIST"])
+    if os.environ.get("JARVIS_FRONTEND_DIST")
+    else Path(__file__).resolve().parents[2] / "frontend" / "dist"
+)
+if frontend_dist.is_dir():
+    app.mount("/", SPAStaticFiles(directory=str(frontend_dist), html=True), name="frontend")

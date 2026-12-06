@@ -1,10 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { apiUrl } from '../services/apiBase';
 
 interface Props {
   settings: Record<string, any>;
   onUpdate: (key: string, value: string) => void;
   onRefresh?: () => void;
+}
+
+interface GoogleConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  status: string;
+  account_label: string | null;
+  scopes: string[];
+  missing: string[];
+}
+
+interface PaymentProviderStatus {
+  configured: boolean;
+  test_mode: boolean;
+  webhook_configured: boolean;
+  provider_test_verification_ready: boolean;
+  missing: string[];
+  provider: string | null;
 }
 
 export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) {
@@ -14,6 +32,13 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
   const [spotifyDesktopStatus, setSpotifyDesktopStatus] = useState('Checking…');
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifyMessage, setSpotifyMessage] = useState('');
+  const [googleStatus, setGoogleStatus] = useState<GoogleConnectionStatus | null>(null);
+  const [googleError, setGoogleError] = useState('');
+  const [googleMessage, setGoogleMessage] = useState('');
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(true);
+  const [paymentStatus, setPaymentStatus] = useState<PaymentProviderStatus | null>(null);
+  const [paymentError, setPaymentError] = useState('');
   const ollamaModels: string[] = Array.isArray(settings.ollama_models) ? settings.ollama_models : [];
   const provider = String(settings.ai_provider || 'ollama');
   const activeProvider = String(settings.active_provider || (settings.ollama_available ? 'ollama' : 'demo'));
@@ -34,6 +59,78 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
       ))
       .catch(() => setSpotifyDesktopStatus('Could not check status'));
   }, []);
+
+  const refreshGoogleStatus = useCallback(async () => {
+    setGoogleLoading(true);
+    try {
+      const response = await fetch(apiUrl('integrations/google/status'));
+      if (!response.ok) throw new Error(`Google status failed (HTTP ${response.status})`);
+      setGoogleStatus(await response.json() as GoogleConnectionStatus);
+      setGoogleError('');
+    } catch (error) {
+      setGoogleError(error instanceof Error ? error.message : 'Google status could not be loaded');
+    } finally {
+      setGoogleLoading(false);
+    }
+  }, []);
+
+  const refreshPaymentStatus = useCallback(async () => {
+    try {
+      const response = await fetch(apiUrl('finance/payment-provider/status'));
+      if (!response.ok) throw new Error(`Payment provider status failed (HTTP ${response.status})`);
+      setPaymentStatus(await response.json() as PaymentProviderStatus);
+      setPaymentError('');
+    } catch (error) {
+      setPaymentError(error instanceof Error ? error.message : 'Payment provider status could not be loaded');
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleFocus = () => {
+      void refreshGoogleStatus();
+      void refreshPaymentStatus();
+    };
+    void refreshGoogleStatus();
+    void refreshPaymentStatus();
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [refreshGoogleStatus, refreshPaymentStatus]);
+
+  const connectGoogle = async () => {
+    setGoogleBusy(true);
+    setGoogleMessage('');
+    try {
+      if (window.electronAPI?.openGoogleOAuth) {
+        const result = await window.electronAPI.openGoogleOAuth();
+        if (!result.accepted) throw new Error(result.error || 'Google authorization window was rejected');
+        setGoogleMessage('Google authorization opened in a restricted JARVIS window.');
+      } else {
+        window.location.assign(apiUrl('integrations/google/authorize'));
+      }
+    } catch (error) {
+      setGoogleError(error instanceof Error ? error.message : 'Google authorization could not be started');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const disconnectGoogle = async () => {
+    setGoogleBusy(true);
+    setGoogleMessage('');
+    try {
+      const response = await fetch(apiUrl('integrations/google'), { method: 'DELETE' });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null);
+        throw new Error(detail?.detail || `Google disconnect failed (HTTP ${response.status})`);
+      }
+      setGoogleMessage('Google account disconnected.');
+      await refreshGoogleStatus();
+    } catch (error) {
+      setGoogleError(error instanceof Error ? error.message : 'Google account could not be disconnected');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
 
   const pullModel = async () => {
     setPullingModel(true);
@@ -203,6 +300,75 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
         <SettingRow label="Availability" value="Keyless browser search" />
         <p className="text-xs text-jarvis-muted leading-relaxed">
           JARVIS uses the configured search-engine URL without an API key, then safely fetches a small number of accessible public pages. Some engines or websites may block extraction.
+        </p>
+      </Section>
+
+      <Section title="Google Workspace">
+        <SettingRow
+          label="Connection"
+          value={googleLoading
+            ? 'Checking…'
+            : googleStatus?.connected
+              ? `Connected${googleStatus.account_label ? ` · ${googleStatus.account_label}` : ''}`
+              : googleStatus?.status === 'revocation_pending'
+                ? 'Disconnected locally · provider revocation pending'
+                : googleStatus?.status === 'reauthorization_required'
+                  ? 'Google authorization expired · reconnect required'
+                : 'Not connected'}
+        />
+        {googleError && <p role="alert" className="text-xs text-jarvis-error">{googleError}</p>}
+        {!googleStatus?.configured && (
+          <p className="text-xs text-jarvis-muted">
+            Configure {googleStatus?.missing.join(', ') || 'Google OAuth credentials'} in the backend environment before connecting.
+          </p>
+        )}
+        {googleStatus?.connected ? (
+          <button
+            type="button"
+            className="px-3 py-1 text-xs border border-jarvis-error/40 rounded text-jarvis-error disabled:opacity-50"
+            onClick={disconnectGoogle}
+            disabled={googleBusy}
+          >
+            {googleBusy ? 'Disconnecting…' : 'Disconnect Google'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="px-3 py-1 text-xs border border-jarvis-cyan/40 rounded text-jarvis-cyan disabled:opacity-50"
+            onClick={connectGoogle}
+            disabled={googleBusy || googleLoading || !googleStatus?.configured}
+          >
+            {googleBusy ? 'Opening…' : ['revocation_pending', 'reauthorization_required'].includes(googleStatus?.status || '') ? 'Reconnect Google' : 'Connect Google'}
+          </button>
+        )}
+        <p className="text-xs text-jarvis-muted leading-relaxed">
+          Gmail and Calendar use the configured minimum scopes. Local mocked tests pass; live account consent and provider actions are not verified here.
+        </p>
+        {googleMessage && <p role="status" className="text-xs text-jarvis-muted">{googleMessage}</p>}
+      </Section>
+
+      <Section title="Payments">
+        <SettingRow
+          label="Stripe"
+          value={!paymentStatus?.configured
+            ? 'Not configured'
+            : paymentStatus.test_mode
+              ? 'Test mode configured'
+              : 'Configured · live mode key detected'}
+        />
+        {paymentError && <p role="alert" className="text-xs text-jarvis-error">{paymentError}</p>}
+        {paymentStatus?.configured && (
+          <p className="text-xs text-jarvis-muted">
+            Stripe webhook forwarding: {paymentStatus.webhook_configured ? 'configured' : 'not configured'}
+          </p>
+        )}
+        {!paymentStatus?.provider_test_verification_ready && paymentStatus?.missing.length ? (
+          <p className="text-xs text-jarvis-muted">
+            Provider verification setup: {paymentStatus.missing.join(', ')}
+          </p>
+        ) : null}
+        <p className="text-xs text-jarvis-muted leading-relaxed">
+          JARVIS never reports Checkout as paid until the backend verifies the provider session. Sandbox verification is pending; do not use production credentials for testing.
         </p>
       </Section>
 

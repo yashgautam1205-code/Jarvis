@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.provider import ai_provider
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.logging import get_logger
 from app.memory.repository import ConversationRepository, MessageRepository
@@ -22,6 +24,14 @@ logger = get_logger("api.chat")
 router = APIRouter()
 MAX_TOOL_ROUNDS = 4
 MAX_TOOL_CALLS_PER_ROUND = 5
+_RESEARCH_TOOLS = frozenset({
+    "search_web",
+    "olostep_search",
+    "olostep_scrape",
+    "olostep_answer",
+    "olostep_map",
+    "olostep_crawl",
+})
 _PLAY_VERB = re.compile(r"\b(?:play|start|put on)\b", re.IGNORECASE)
 _MUSIC_NOUN = re.compile(r"\b(?:music|song|track)\b", re.IGNORECASE)
 _TRACK_NAME = re.compile(
@@ -275,6 +285,11 @@ def _sources_from_tool_result(result: dict[str, Any]) -> list[dict[str, str]]:
                 "title": title[:500],
                 "url": url,
                 **({"date": str(source["date"])[:100]} if source.get("date") else {}),
+                **({
+                    key: str(source[key])[:100]
+                    for key in ("retrieved_at", "source_type", "freshness")
+                    if isinstance(source.get(key), str)
+                }),
             })
             seen_urls.add(url)
     return clean_sources
@@ -290,6 +305,62 @@ async def _complete_with_tools(
     sources: list[dict[str, str]] = []
     seen_urls: set[str] = set()
     demo_mode = False
+    research_cache: dict[str, dict[str, Any]] = {}
+    research_queries = 0
+    research_pages = 0
+    research_answers = 0
+    research_maps = 0
+    research_crawls = 0
+    research_credit_estimate = 0
+    research_started_at = time.monotonic()
+
+    async def execute_research_call(name: str, parameters: dict[str, Any]) -> dict[str, Any]:
+        nonlocal research_credit_estimate
+        from app.services.olostep import OlostepClient
+
+        if not OlostepClient().configured:
+            return await tool_registry.execute_tool(name, parameters, db=db)
+        remaining_seconds = settings.olostep_task_timeout_seconds - (
+            time.monotonic() - research_started_at
+        )
+        if remaining_seconds < settings.olostep_timeout_seconds:
+            return {
+                "success": False,
+                "error": "Insufficient time remains for the configured Olostep request timeout; no provider request was started.",
+            }
+        from app.research.budget import estimate_credits
+
+        estimate = estimate_credits(name, parameters)
+        if estimate is None:
+            return {
+                "success": False,
+                "error": "A safe credit estimate is unavailable; no provider request was started.",
+            }
+        if research_credit_estimate + estimate > settings.olostep_task_credit_budget:
+            return {
+                "success": False,
+                "error": "The configured per-task Olostep credit budget would be exceeded; no provider request was started.",
+            }
+        result = await tool_registry.execute_tool(name, parameters, db=db)
+        credit_usage = result.get("credit_usage")
+        if isinstance(credit_usage, dict):
+            reported = credit_usage.get("actual_credits_reported")
+            research_credit_estimate += (
+                reported if isinstance(reported, int) and not isinstance(reported, bool) else estimate
+            )
+            from app.research.budget import budget_warning
+
+            warning = budget_warning(
+                research_credit_estimate,
+                settings.olostep_task_credit_budget,
+                "Olostep task usage plus estimates",
+            )
+            if warning:
+                existing_warning = result.get("credit_budget_warning")
+                result["credit_budget_warning"] = (
+                    f"{existing_warning} {warning}" if isinstance(existing_warning, str) else warning
+                )
+        return result
 
     for round_index in range(MAX_TOOL_ROUNDS):
         response = await ai_provider.chat_completion(messages)
@@ -321,6 +392,123 @@ async def _complete_with_tools(
                     result = {"success": False, "error": "The per-round tool-call limit was reached."}
                 elif not isinstance(name, str):
                     result = {"success": False, "error": "Tool name is missing or invalid."}
+                elif name in _RESEARCH_TOOLS:
+                    parameters = dict(parameters)
+                    cache_parameters = {
+                        key: " ".join(value.split()).casefold()
+                        if isinstance(value, str) and key in {"query", "task"}
+                        else value
+                        for key, value in parameters.items()
+                    }
+                    cache_key = json.dumps([name, cache_parameters], sort_keys=True, ensure_ascii=False)
+                    if name != "olostep_crawl" and cache_key in research_cache:
+                        result = _mark_task_cache_hit(research_cache[cache_key])
+                    elif time.monotonic() - research_started_at >= settings.olostep_task_timeout_seconds:
+                        result = {
+                            "success": False,
+                            "error": "The configured research time limit was reached; no further research calls were started.",
+                        }
+                    elif name in {"search_web", "olostep_search", "olostep_answer"} and (
+                        research_queries >= settings.olostep_max_queries_per_task
+                    ):
+                        result = {
+                            "success": False,
+                            "error": "The configured research query limit was reached for this task.",
+                        }
+                    elif name == "olostep_scrape" and research_pages >= settings.olostep_max_pages_per_task:
+                        result = {
+                            "success": False,
+                            "error": "The configured page extraction limit was reached for this task.",
+                        }
+                    elif name == "olostep_answer" and research_answers >= 1:
+                        result = {
+                            "success": False,
+                            "error": "Only one Olostep answer request is allowed per research task.",
+                        }
+                    elif name == "olostep_map" and research_maps >= 1:
+                        result = {
+                            "success": False,
+                            "error": "Only one Olostep map request is allowed per research task.",
+                        }
+                    elif name == "olostep_crawl" and research_crawls >= 1:
+                        result = {
+                            "success": False,
+                            "error": "Only one Olostep crawl request is allowed per research task.",
+                        }
+                    elif name == "olostep_crawl" and research_pages >= settings.olostep_max_pages_per_task:
+                        result = {
+                            "success": False,
+                            "error": "The configured page extraction limit was reached for this task.",
+                        }
+                    else:
+                        execute_research_tool = True
+                        if name in {"olostep_search", "olostep_answer"}:
+                            research_queries += 1
+                        if name == "olostep_answer":
+                            research_answers += 1
+                        elif name == "olostep_map":
+                            research_maps += 1
+                        elif name == "olostep_crawl":
+                            requested_pages = parameters.get("max_pages", 10)
+                            if (
+                                isinstance(requested_pages, int)
+                                and not isinstance(requested_pages, bool)
+                                and requested_pages >= 1
+                            ):
+                                bounded_pages = min(
+                                    max(requested_pages, 1),
+                                    settings.olostep_max_pages_per_task - research_pages,
+                                )
+                                if bounded_pages > 0:
+                                    parameters["max_pages"] = bounded_pages
+                                    research_pages += bounded_pages
+                                    research_crawls += 1
+                                else:
+                                    result = {
+                                        "success": False,
+                                        "error": "The configured page extraction limit was reached for this task.",
+                                    }
+                                    execute_research_tool = False
+                            else:
+                                result = {
+                                    "success": False,
+                                    "error": "The crawl page limit must be a positive integer.",
+                                }
+                                execute_research_tool = False
+                        elif name == "olostep_scrape":
+                            research_pages += 1
+                        elif name == "search_web":
+                            requested_pages = parameters.get("max_pages", 4)
+                            if (
+                                not isinstance(requested_pages, int)
+                                or isinstance(requested_pages, bool)
+                                or requested_pages < 1
+                            ):
+                                result = {
+                                    "success": False,
+                                    "error": "Search page limit must be a positive integer.",
+                                }
+                            else:
+                                available_pages = settings.olostep_max_pages_per_task - research_pages
+                                bounded_pages = min(requested_pages, 4, available_pages)
+                                if bounded_pages < 1:
+                                    result = {
+                                        "success": False,
+                                        "error": "The configured page extraction limit was reached for this task.",
+                                    }
+                                else:
+                                    research_queries += 1
+                                    parameters["max_pages"] = bounded_pages
+                                    result = await execute_research_call(name, parameters)
+                                    payload = result.get("result")
+                                    if result.get("success") and isinstance(payload, dict):
+                                        extracted = payload.get("page_extraction_count", 0)
+                                        if isinstance(extracted, int) and not isinstance(extracted, bool):
+                                            research_pages += max(0, min(extracted, bounded_pages))
+                        if name != "search_web" and execute_research_tool:
+                            result = await execute_research_call(name, parameters)
+                    if name != "olostep_crawl":
+                        research_cache[cache_key] = result
                 else:
                     result = await tool_registry.execute_tool(name, parameters, db=db)
             except (json.JSONDecodeError, ValueError, TypeError) as exc:
@@ -353,6 +541,20 @@ async def _complete_with_tools(
         "content": "I reached the safe limit for tool calls before completing this request. No further actions were taken.",
         "finish_reason": "tool_limit",
     }, tool_results, sources, demo_mode
+
+
+def _mark_task_cache_hit(result: dict[str, Any]) -> dict[str, Any]:
+    cached = dict(result)
+    cached.pop("credit_usage", None)
+    cached.pop("credit_budget_warning", None)
+    payload = cached.get("result")
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload.pop("provider_request_id", None)
+        payload.pop("credits_consumed", None)
+        cached["result"] = payload
+    cached["cached_for_task"] = True
+    return cached
 
 
 @router.post("/chat")

@@ -1,10 +1,9 @@
 """Web tools — URL opening, live search, and bounded public-page extraction."""
 
 import asyncio
-import ipaddress
-import socket
 import webbrowser
 from html.parser import HTMLParser
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlsplit
 
@@ -12,6 +11,11 @@ import httpx
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.research.source_evaluator import source_metadata
+from app.security.public_network import (
+    PublicOnlyHTTPTransport,
+    resolve_public_addresses_async,
+)
 from app.security.validator import validate_url
 
 logger = get_logger("tools.web")
@@ -97,24 +101,6 @@ class _ReadableHTML(HTMLParser):
         return title, content
 
 
-def _resolve_public_host(host: str, port: int) -> bool:
-    """Reject local, reserved, or private IP destinations before fetching."""
-    normalized_host = host.rstrip(".").lower()
-    if normalized_host in {"localhost", "localhost.localdomain"} or not "." in normalized_host:
-        return False
-    try:
-        addresses = {ipaddress.ip_address(normalized_host)}
-    except ValueError:
-        try:
-            addresses = {
-                ipaddress.ip_address(item[4][0])
-                for item in socket.getaddrinfo(normalized_host, port, type=socket.SOCK_STREAM)
-            }
-        except (OSError, ValueError):
-            return False
-    return bool(addresses) and all(address.is_global for address in addresses)
-
-
 async def _validate_public_page_url(url: str) -> tuple[bool, str]:
     is_valid, reason = validate_url(url)
     if not is_valid:
@@ -123,15 +109,27 @@ async def _validate_public_page_url(url: str) -> tuple[bool, str]:
     if parsed.port not in (None, 80, 443):
         return False, "Only standard HTTP and HTTPS ports are allowed."
     try:
-        public_host = await asyncio.wait_for(
-            asyncio.to_thread(_resolve_public_host, parsed.hostname or "", parsed.port or (443 if parsed.scheme == "https" else 80)),
-            timeout=2.5,
+        public_addresses = await resolve_public_addresses_async(
+            parsed.hostname or "",
+            parsed.port or (443 if parsed.scheme == "https" else 80),
         )
     except TimeoutError:
         return False, "Public host validation timed out."
-    if not public_host:
+    if not public_addresses:
         return False, "The page host is not a verified public address."
     return True, "OK"
+
+
+async def _guard_public_request(route) -> None:
+    valid, _reason = await _validate_public_page_url(route.request.url)
+    if valid:
+        await route.continue_()
+    else:
+        await route.abort("blockedbyclient")
+
+
+def _public_http_transport() -> httpx.AsyncBaseTransport:
+    return PublicOnlyHTTPTransport()
 
 
 async def _fetch_readable_page(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
@@ -205,7 +203,125 @@ def open_url(url: str) -> dict:
         return {"error": str(e)}
 
 
-async def search_web(query: str) -> dict[str, Any]:
+async def search_web(query: str, max_pages: int = MAX_PAGES_PER_SEARCH) -> dict[str, Any]:
+    """Prefer configured Olostep research, retaining keyless search as fallback."""
+    cleaned_query = query.strip() if isinstance(query, str) else ""
+    if not cleaned_query:
+        return {"success": False, "error": "Search query cannot be empty."}
+    if len(cleaned_query) > 500:
+        return {"success": False, "error": "Search query cannot exceed 500 characters."}
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= MAX_PAGES_PER_SEARCH:
+        return {
+            "success": False,
+            "error": f"Search page limit must be between 1 and {MAX_PAGES_PER_SEARCH}.",
+        }
+
+    from app.services.olostep import OlostepClient, OlostepError
+
+    client = OlostepClient()
+    fallback_reason = None
+    fallback_details: dict[str, Any] = {}
+    if client.configured:
+        try:
+            response = await client.search(
+                cleaned_query,
+                limit=max_pages,
+                scrape_options={"formats": ["markdown"], "timeout": 25},
+            )
+            result = _olostep_search_result(response, cleaned_query)
+            if result["success"]:
+                return result
+            fallback_reason = "no_results"
+            fallback_details = {
+                "provider_request_id": response.request_id,
+                "credits_consumed": response.credits_consumed,
+            }
+        except OlostepError as exc:
+            fallback_reason = exc.code
+            fallback_details = {
+                **({"provider_request_id": exc.request_id} if exc.request_id else {}),
+                **({"credits_consumed": exc.credits_consumed} if exc.credits_consumed is not None else {}),
+                **({"provider_status_code": exc.status_code} if exc.status_code is not None else {}),
+                **({"retry_after": exc.retry_after} if exc.retry_after else {}),
+            }
+            logger.warning("Olostep search failed; using keyless fallback (code=%s).", exc.code)
+    elif settings.olostep_enabled:
+        fallback_reason = "missing_credentials"
+    else:
+        fallback_reason = "disabled"
+
+    result = await _search_web_keyless(cleaned_query, max_pages=max_pages)
+    result["fallback"] = {
+        "provider": "keyless-html",
+        "reason": "The configured primary search was not used or did not return results.",
+        "olostep_reason_code": fallback_reason,
+        **fallback_details,
+    }
+    return result
+
+
+def _olostep_search_result(response, query: str) -> dict[str, Any]:
+    """Convert provider links to the existing search_web response shape."""
+    provider_result = response.data["result"]
+    links = provider_result.get("links")
+    if not isinstance(links, list):
+        return {
+            "success": False,
+            "provider": "olostep",
+            "provider_request_id": response.request_id,
+            "credits_consumed": response.credits_consumed,
+            "query": query,
+            "results": [],
+            "sources": [],
+            "page_extraction_count": 0,
+        }
+
+    results: list[dict[str, Any]] = []
+    sources: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for link in links:
+        url = link.get("url")
+        if not isinstance(url, str) or not validate_url(url)[0] or url in seen_urls:
+            continue
+        title = link.get("title") if isinstance(link.get("title"), str) else ""
+        description = link.get("description") if isinstance(link.get("description"), str) else ""
+        content = link.get("markdown_content")
+        item = {
+            "title": title[:500] or url,
+            "url": url,
+            "snippet": description[:1000],
+        }
+        if isinstance(content, str) and content.strip():
+            item["content"] = content.strip()[:MAX_PAGE_TEXT]
+        results.append(item)
+        sources.append({
+            "title": item["title"],
+            "url": url,
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            **source_metadata(url),
+        })
+        seen_urls.add(url)
+
+    return {
+        "success": bool(results),
+        "provider": "olostep",
+        "provider_request_id": response.request_id,
+        "credits_consumed": response.credits_consumed,
+        "query": query,
+        "results": results,
+        "sources": sources,
+        "page_extraction_count": len(results),
+        "page_extraction_count": len(results),
+        "external_content_is_untrusted": True,
+        **({} if results else {"error": "Olostep returned no valid web results."}),
+    }
+
+
+async def _search_web_keyless(
+    query: str,
+    *,
+    max_pages: int = MAX_PAGES_PER_SEARCH,
+) -> dict[str, Any]:
     """Fetch a keyless HTML search page and extract bounded, verifiable results."""
     cleaned_query = query.strip()
     if not cleaned_query:
@@ -226,7 +342,12 @@ async def search_web(query: str) -> dict[str, Any]:
 
     try:
         timeout = httpx.Timeout(settings.search_timeout_seconds, connect=min(settings.search_timeout_seconds, 4.0))
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+            transport=_public_http_transport(),
+        ) as client:
             public_search_url, validation_error = await _validate_public_page_url(search_url)
             if not public_search_url:
                 return {"success": False, "error": f"Search engine is unavailable: {validation_error}"}
@@ -294,12 +415,17 @@ async def search_web(query: str) -> dict[str, Any]:
             continue
         selected_hosts.add(host)
         selected_results.append(result)
-        if len(selected_results) >= MAX_PAGES_PER_SEARCH:
+        if len(selected_results) >= max_pages:
             break
 
     try:
         timeout = httpx.Timeout(settings.search_timeout_seconds, connect=min(settings.search_timeout_seconds, 4.0))
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+            transport=_public_http_transport(),
+        ) as client:
             page_results = await asyncio.gather(
                 *(_fetch_readable_page(client, result["url"]) for result in selected_results),
                 return_exceptions=True,
@@ -319,9 +445,15 @@ async def search_web(query: str) -> dict[str, Any]:
         "query": cleaned_query,
         "search_url": search_url,
         "results": results,
+        "page_extraction_count": len(selected_results),
         "sources": [{
             "title": item.get("page_title") or item["title"],
             "url": item.get("fetched_url") or item["url"],
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            **source_metadata(
+                item.get("fetched_url") or item["url"],
+                item.get("date") if isinstance(item.get("date"), str) else None,
+            ),
             **({"date": item["date"]} if "date" in item else {}),
         } for item in results],
         **({} if results else {

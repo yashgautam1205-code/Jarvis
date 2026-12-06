@@ -1,9 +1,11 @@
+import { lazy, Suspense } from 'react';
 import TopBar from '../components/TopBar';
 import Sidebar from '../components/Sidebar';
 import GridBackground from '../components/GridBackground';
-import SettingsPanel from '../components/SettingsPanel';
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useSettings } from '../hooks/useSettings';
+
+const SettingsPanel = lazy(() => import('../components/SettingsPanel'));
 
 export default function SettingsPage() {
   const { connected } = useSystemMetrics(10000);
@@ -20,7 +22,9 @@ export default function SettingsPage() {
           <p className="text-xs text-jarvis-muted mb-6">Configure JARVIS to your preferences</p>
           <div className="max-w-2xl">
             {error && <p role="alert" className="text-xs text-jarvis-error mb-4">{error}</p>}
-            <SettingsPanel settings={settings as any} onUpdate={updateSetting} onRefresh={refreshSettings} />
+            <Suspense fallback={<p role="status" className="text-xs text-jarvis-muted">Loading settings…</p>}>
+              <SettingsPanel settings={settings as any} onUpdate={updateSetting} onRefresh={refreshSettings} />
+            </Suspense>
           </div>
         </div>
       </div>

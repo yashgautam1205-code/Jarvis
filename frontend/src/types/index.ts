@@ -66,7 +66,7 @@ export interface ToolParameter {
 export interface Task {
   id: string;
   name: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: string;
   progress: number;
   steps: TaskStep[];
   createdAt: string;
@@ -78,7 +78,7 @@ export interface Task {
 export interface TaskStep {
   id: string;
   name: string;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  status: string;
   detail?: string;
   timestamp: string;
 }

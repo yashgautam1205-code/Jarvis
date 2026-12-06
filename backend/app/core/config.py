@@ -12,12 +12,26 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_repository_root = Path(__file__).resolve().parents[3]
+_backend_root = Path(__file__).resolve().parents[2]
 _env_files = [
-    Path(__file__).resolve().parents[3] / ".env",
-    Path(__file__).resolve().parents[2] / ".env",
+    _repository_root / ".env",
+    _backend_root / ".env",
+    _repository_root / "backend.env",
 ]
 if os.environ.get("JARVIS_ENV_FILE"):
     _env_files.append(Path(os.environ["JARVIS_ENV_FILE"]))
+
+# Later files override earlier files. Avoid loading the same path twice when
+# JARVIS_ENV_FILE points to one of the standard files.
+_unique_env_files = []
+_seen_env_files = set()
+for _env_file in _env_files:
+    _normalized_env_file = os.path.normcase(str(_env_file.resolve()))
+    if _normalized_env_file not in _seen_env_files:
+        _seen_env_files.add(_normalized_env_file)
+        _unique_env_files.append(_env_file)
+_env_files = _unique_env_files
 
 
 class Settings(BaseSettings):

@@ -41,6 +41,8 @@ logs/
 
 # Electron
 release/
+dist-electron-*/
+win-unpacked/
 
 # Coverage
 coverage/

@@ -25,6 +25,10 @@ pytestmark = pytest.mark.skipif(
     not (RUN_STRIPE_INTEGRATION and STRIPE_TEST_KEY_AVAILABLE),
     reason=INTEGRATION_SKIP_REASON,
 )
+pytestmark = [
+    pytestmark,
+    pytest.mark.live_provider(provider="stripe"),
+]
 
 
 async def _create_approved_checkout(client, amount: float):

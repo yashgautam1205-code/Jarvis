@@ -61,10 +61,19 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: str = "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
 
-    # Local Ollama is the default; hosted OpenAI is opt-in.
-    ai_provider: str = "ollama"
+    # Gemini is the active cloud AI provider. Ollama/OpenAI settings remain
+    # readable for backward-compatible local configuration, but are not routed.
+    ai_provider: str = "gemini"
 
-    # Optional hosted AI. Only used when ai_provider is explicitly 'openai'.
+    gemini_enabled: bool = True
+    gemini_api_key: Optional[SecretStr] = None
+    gemini_primary_model: str = Field(default="gemini-3.5-flash-lite", min_length=1, max_length=100)
+    gemini_fallback_model: str = Field(default="gemini-3.8-flash", min_length=1, max_length=100)
+    gemini_request_timeout: float = Field(default=60.0, gt=0, le=300)
+    gemini_max_retries: int = Field(default=2, ge=0, le=5)
+    gemini_streaming_enabled: bool = True
+
+    # Legacy OpenAI settings are retained for configuration compatibility only.
     openai_api_key: Optional[str] = None
     openai_model: str = "gpt-4o-mini"
     openai_max_tokens: int = 4096
@@ -146,6 +155,14 @@ class Settings(BaseSettings):
         if "your-key" in key or "your-openai" in key or key.startswith("sk-your"):
             return False
         return True
+
+    @property
+    def has_gemini_key(self) -> bool:
+        """Check whether a non-placeholder Gemini API key is configured."""
+        if not self.gemini_api_key:
+            return False
+        key = self.gemini_api_key.get_secret_value().strip().lower()
+        return key not in {"", "your-key", "your-gemini-api-key", "changeme"}
 
     @property
     def has_olostep_key(self) -> bool:

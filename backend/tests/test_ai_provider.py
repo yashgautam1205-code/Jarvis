@@ -1,168 +1,237 @@
-"""AI provider tests for tool compatibility and model selection."""
-
-from types import SimpleNamespace
-
+from pydantic import SecretStr
 import pytest
 
 
 @pytest.mark.asyncio
-async def test_ollama_receives_tool_schemas_for_default_model(monkeypatch):
+async def test_chat_uses_gemini_primary_model(monkeypatch):
     from app.ai.provider import AIProvider
     from app.core.config import settings
-
-    captured = {}
-
-    async def create(**kwargs):
-        captured.update(kwargs)
-        message = SimpleNamespace(content="ready", tool_calls=None)
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=message, finish_reason="stop")]
-        )
 
     provider = AIProvider()
-    provider._ollama_client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(create=create),
-        )
-    )
-    monkeypatch.setattr(settings, "ollama_model", "qwen3:8b")
-
-    async def installed_models():
-        return ["qwen3:8b"]
-
-    monkeypatch.setattr(provider, "get_ollama_models", installed_models)
-
-    await provider._call_ollama([{"role": "user", "content": "search web"}])
-
-    assert captured["model"] == "qwen3:8b"
-    assert captured["tools"]
-    assert captured["tools"][0]["function"]["name"] == "launch_app"
-
-
-@pytest.mark.asyncio
-async def test_ollama_does_not_retry_without_tools_when_model_rejects_them(monkeypatch):
-    from app.ai.provider import AIProvider
-    from app.core.config import settings
-
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key-not-real"))
+    monkeypatch.setattr(settings, "gemini_primary_model", "gemini-primary-test")
+    monkeypatch.setattr(settings, "gemini_fallback_model", "gemini-fallback-test")
+    monkeypatch.setattr(settings, "gemini_max_retries", 0)
     calls = []
 
-    async def create(**kwargs):
-        calls.append(kwargs)
-        raise RuntimeError("tools are not supported")
+    async def generate(messages, **kwargs):
+        calls.append((messages, kwargs["model"]))
+        return {
+            "role": "assistant",
+            "content": "Ready.",
+            "provider": "gemini",
+            "model": kwargs["model"],
+            "latency_ms": 12,
+            "usage": {"input_tokens": 7, "output_tokens": 2},
+        }
+
+    monkeypatch.setattr(provider.gemini, "generate", generate)
+
+    result = await provider.chat_completion([{"role": "user", "content": "Say ready."}])
+
+    assert result["content"] == "Ready."
+    assert result["model"] == "gemini-primary-test"
+    assert calls[0][1] == "gemini-primary-test"
+    assert provider.status()["last_usage"] == {"input_tokens": 7, "output_tokens": 2}
+
+
+@pytest.mark.asyncio
+async def test_complex_request_routes_directly_to_configured_fallback(monkeypatch):
+    from app.ai.provider import AIProvider
+    from app.core.config import settings
 
     provider = AIProvider()
-    provider._ollama_client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(create=create),
-        )
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key-not-real"))
+    monkeypatch.setattr(settings, "gemini_primary_model", "primary")
+    monkeypatch.setattr(settings, "gemini_fallback_model", "fallback")
+    monkeypatch.setattr(settings, "gemini_max_retries", 0)
+    selected = []
+
+    async def generate(_messages, **kwargs):
+        selected.append(kwargs["model"])
+        return {
+            "role": "assistant",
+            "content": "Plan.",
+            "provider": "gemini",
+            "model": kwargs["model"],
+            "latency_ms": 5,
+            "usage": {},
+        }
+
+    monkeypatch.setattr(provider.gemini, "generate", generate)
+
+    result = await provider.chat_completion([
+        {"role": "user", "content": "Design a multi-step plan for the migration."},
+    ])
+
+    assert selected == ["fallback"]
+    assert result["advanced_route"] is True
+    assert result["model"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_recoverable_primary_failure_retries_then_uses_fallback(monkeypatch):
+    from app.ai.gemini import GeminiProviderError
+    from app.ai.provider import AIProvider
+    from app.core.config import settings
+
+    provider = AIProvider()
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key-not-real"))
+    monkeypatch.setattr(settings, "gemini_primary_model", "primary")
+    monkeypatch.setattr(settings, "gemini_fallback_model", "fallback")
+    monkeypatch.setattr(settings, "gemini_max_retries", 1)
+    monkeypatch.setattr("app.ai.provider.asyncio.sleep", _no_sleep)
+    calls = []
+
+    async def generate(_messages, **kwargs):
+        model = kwargs["model"]
+        calls.append(model)
+        if model == "primary":
+            raise GeminiProviderError(
+                "timeout",
+                "timed out",
+                retryable=True,
+                fallback_allowed=True,
+            )
+        return {
+            "role": "assistant",
+            "content": "Fallback answer.",
+            "provider": "gemini",
+            "model": model,
+            "latency_ms": 20,
+            "usage": {},
+        }
+
+    monkeypatch.setattr(provider.gemini, "generate", generate)
+    result = await provider.chat_completion([{"role": "user", "content": "ordinary question"}])
+
+    assert calls == ["primary", "primary", "fallback"]
+    assert result["content"] == "Fallback answer."
+    assert result["fallback_used"] is True
+    assert provider.status()["fallback_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_authentication_failure_is_not_retried_or_routed_to_fallback(monkeypatch):
+    from app.ai.gemini import GeminiProviderError
+    from app.ai.provider import AIProvider
+    from app.core.config import settings
+
+    provider = AIProvider()
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key-not-real"))
+    monkeypatch.setattr(settings, "gemini_primary_model", "primary")
+    monkeypatch.setattr(settings, "gemini_fallback_model", "fallback")
+    monkeypatch.setattr(settings, "gemini_max_retries", 2)
+    calls = []
+
+    async def generate(_messages, **kwargs):
+        calls.append(kwargs["model"])
+        raise GeminiProviderError("authentication", "Check credentials.")
+
+    monkeypatch.setattr(provider.gemini, "generate", generate)
+    result = await provider.chat_completion([{"role": "user", "content": "ordinary question"}])
+
+    assert calls == ["primary"]
+    assert result["error"] == "authentication"
+    assert result["content"] == "Check credentials."
+
+
+@pytest.mark.asyncio
+async def test_missing_key_returns_clear_error_without_trying_a_provider(monkeypatch):
+    from app.ai.provider import AIProvider
+    from app.core.config import settings
+
+    provider = AIProvider()
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+    monkeypatch.setattr(
+        provider.gemini,
+        "generate",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("not configured")),
     )
-    monkeypatch.setattr(settings, "ollama_model", "gemma:2b")
 
-    async def installed_models():
-        return ["gemma:2b"]
+    result = await provider.chat_completion([
+        {"role": "user", "content": "Explain a topic."},
+    ])
 
-    monkeypatch.setattr(provider, "get_ollama_models", installed_models)
-
-    with pytest.raises(RuntimeError, match="tools are not supported"):
-        await provider._call_ollama([{"role": "user", "content": "search web"}])
-
-    assert len(calls) == 1
-    assert calls[0]["tools"]
+    assert result["error"] == "not_configured"
+    assert "GEMINI_API_KEY" in result["content"]
+    assert await provider.get_active_provider() == "unavailable"
 
 
 @pytest.mark.asyncio
-async def test_ollama_does_not_silently_switch_to_another_installed_model(monkeypatch):
+async def test_stream_fallback_resets_partial_answer_before_emitting_fallback(monkeypatch):
+    from app.ai.gemini import GeminiProviderError
     from app.ai.provider import AIProvider
     from app.core.config import settings
 
     provider = AIProvider()
-    monkeypatch.setattr(settings, "ollama_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key-not-real"))
+    monkeypatch.setattr(settings, "gemini_primary_model", "primary")
+    monkeypatch.setattr(settings, "gemini_fallback_model", "fallback")
+    monkeypatch.setattr(settings, "gemini_max_retries", 0)
 
-    async def installed_models():
-        return ["gemma:2b"]
+    async def stream(_messages, *, model, **_kwargs):
+        if model == "primary":
+            yield {"type": "content_delta", "content": "partial primary"}
+            raise GeminiProviderError(
+                "network",
+                "Network failed.",
+                retryable=True,
+                fallback_allowed=True,
+            )
+        yield {"type": "content_delta", "content": "fallback answer"}
+        yield {
+            "type": "done",
+            "provider": "gemini",
+            "model": model,
+            "usage": {"input_tokens": 3},
+            "latency_ms": 18,
+            "tool_calls": [],
+        }
 
-    monkeypatch.setattr(provider, "get_ollama_models", installed_models)
-
-    with pytest.raises(RuntimeError, match="Configured Ollama model 'qwen3:8b' is not installed"):
-        await provider._call_ollama([{"role": "user", "content": "hello"}])
-
-
-@pytest.mark.asyncio
-async def test_auto_provider_never_uses_optional_openai_implicitly(monkeypatch):
-    from app.ai.provider import AIProvider
-    from app.core.config import settings
-
-    provider = AIProvider()
-    monkeypatch.setattr(settings, "ai_provider", "auto")
-    monkeypatch.setattr(settings, "openai_api_key", "sk-test")
-    monkeypatch.setattr(settings, "ollama_model", "qwen3:8b")
-    monkeypatch.setattr(provider, "is_ollama_available", lambda: _async_value(True))
-    monkeypatch.setattr(provider, "get_ollama_models", lambda: _async_value(["qwen3:8b"]))
-
-    assert await provider.get_active_provider() == "ollama"
-
-
-@pytest.mark.asyncio
-async def test_ollama_status_reports_missing_model_guidance(monkeypatch):
-    from app.ai.provider import AIProvider
-    from app.core.config import settings
-
-    provider = AIProvider()
-    monkeypatch.setattr(settings, "ollama_model", "qwen3:8b")
-    monkeypatch.setattr(provider, "is_ollama_available", lambda: _async_value(True))
-    monkeypatch.setattr(provider, "get_ollama_models", lambda: _async_value(["gemma3:4b"]))
-
-    status = await provider.ollama_status()
-
-    assert status["available"] is True
-    assert status["model_available"] is False
-    assert "ollama pull qwen3:8b" in status["guidance"]
-
-
-@pytest.mark.asyncio
-async def test_ollama_stream_does_not_silently_substitute_an_installed_model(monkeypatch):
-    from app.ai.provider import AIProvider
-    from app.core.config import settings
-
-    provider = AIProvider()
-    monkeypatch.setattr(settings, "ollama_model", "qwen3:8b")
-    monkeypatch.setattr(provider, "get_active_provider", lambda: _async_value("ollama"))
-    monkeypatch.setattr(provider, "is_ollama_available", lambda: _async_value(True))
-    monkeypatch.setattr(provider, "get_ollama_models", lambda: _async_value(["gemma3:4b"]))
-
+    monkeypatch.setattr(provider.gemini, "generate_stream", stream)
     events = [
         event async for event in provider.chat_completion_stream([
-            {"role": "user", "content": "Tell me something useful."},
+            {"role": "user", "content": "ordinary question"},
         ])
     ]
 
-    assert "ollama pull qwen3:8b" in events[0]["content"]
-    assert events[-1]["provider"] == "demo"
+    assert events[0]["content"] == "partial primary"
+    switch = next(event for event in events if event["type"] == "provider_switch")
+    assert switch["reset"] is True
+    assert switch["to_model"] == "fallback"
+    assert events[-2]["content"] == "fallback answer"
+    assert events[-1]["model"] == "fallback"
 
 
-async def _async_value(value):
-    return value
-
-
-def test_demo_fallback_does_not_misclassify_words_containing_hi_as_greetings():
+@pytest.mark.asyncio
+async def test_active_provider_never_probes_or_uses_ollama(monkeypatch):
     from app.ai.provider import AIProvider
+    from app.core.config import settings
 
-    result = AIProvider()._demo_response([
-        {"role": "user", "content": "This music request needs a local player."},
-    ])
+    provider = AIProvider()
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-key-not-real"))
+    monkeypatch.setattr(
+        provider,
+        "is_ollama_available",
+        lambda: (_ for _ in ()).throw(AssertionError("Ollama must not be probed for routing")),
+    )
 
-    assert "Hello!" not in result["content"]
-    assert "Install Ollama" in result["content"]
+    assert await provider.get_active_provider() == "gemini"
 
 
-def test_demo_fallback_does_not_claim_live_metrics_are_available():
-    from app.ai.provider import AIProvider
+def _no_sleep(_delay):
+    async def completed():
+        return None
 
-    result = AIProvider()._demo_response([
-        {"role": "user", "content": "Show me memory usage."},
-    ])
-
-    assert "cannot query live telemetry" in result["content"]
+    return completed()
 
 
 def test_fast_response_does_not_repeat_a_greeting_from_older_history():
@@ -173,3 +242,10 @@ def test_fast_response_does_not_repeat_a_greeting_from_older_history():
         {"role": "assistant", "content": "Hello! How can I help?"},
         {"role": "user", "content": "play Him & I song from youtube"},
     ]) is None
+
+
+def test_legacy_demo_prompt_no_longer_recommends_ollama():
+    from app.ai.provider import AIProvider
+
+    result = AIProvider._unavailable_response()
+    assert "Ollama" not in result["content"]

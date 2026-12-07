@@ -3,8 +3,10 @@
 import json
 import secrets
 import base64
+import hashlib
 import time
 import re
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import getaddresses, formataddr
 from typing import Any
@@ -14,12 +16,12 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.memory.models import ConnectedAccount, ApprovalRequest, LocalUser
+from app.memory.models import ConnectedAccount, ApprovalRequest, LocalUser, OAuthState
 from app.security.audit import audit_tool_execution
 from app.security.approvals import require_approved_action
 from app.security.auth import get_current_user
@@ -35,7 +37,33 @@ SCOPES = [
 ]
 OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
-oauth_states: set[str] = set()
+OAUTH_STATE_TTL = timedelta(minutes=10)
+
+
+def _oauth_state_hash(state: str) -> str:
+    return hashlib.sha256(state.encode("utf-8")).hexdigest()
+
+
+async def _consume_oauth_state(
+    db: AsyncSession,
+    state: str,
+    owner_user_id: str,
+) -> None:
+    now = datetime.now(timezone.utc)
+    await db.execute(delete(OAuthState).where(OAuthState.expires_at <= now))
+    consumed = await db.execute(
+        update(OAuthState)
+        .where(
+            OAuthState.state_hash == _oauth_state_hash(state),
+            OAuthState.owner_user_id == owner_user_id,
+            OAuthState.expires_at > now,
+            OAuthState.consumed_at.is_(None),
+        )
+        .values(consumed_at=now)
+    )
+    await db.commit()
+    if consumed.rowcount != 1:
+        raise HTTPException(status_code=400, detail="Invalid, expired, or reused OAuth state")
 
 
 class GmailSendRequest(BaseModel):
@@ -124,14 +152,24 @@ async def google_status(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/integrations/google/authorize")
-async def google_authorize():
+async def google_authorize(
+    db: AsyncSession = Depends(get_db),
+    current_user: LocalUser = Depends(get_current_user),
+):
     if not _configured():
         raise HTTPException(
             status_code=503,
             detail="Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.",
         )
     state = secrets.token_urlsafe(32)
-    oauth_states.add(state)
+    now = datetime.now(timezone.utc)
+    await db.execute(delete(OAuthState).where(OAuthState.expires_at <= now))
+    db.add(OAuthState(
+        state_hash=_oauth_state_hash(state),
+        owner_user_id=current_user.id,
+        expires_at=now + OAUTH_STATE_TTL,
+    ))
+    await db.commit()
     params = {
         "client_id": settings.google_client_id,
         "redirect_uri": settings.google_redirect_uri,
@@ -147,16 +185,15 @@ async def google_authorize():
 
 @router.get("/integrations/google/callback")
 async def google_callback(
-    code: str | None = None,
-    state: str | None = None,
+    code: str | None = Query(default=None, max_length=4096),
+    state: str = Query(min_length=32, max_length=256),
     error: str | None = None,
     db: AsyncSession = Depends(get_db),
+    current_user: LocalUser = Depends(get_current_user),
 ):
+    await _consume_oauth_state(db, state, current_user.id)
     if error:
         raise HTTPException(status_code=400, detail=f"Google authorization failed: {error}")
-    if not state or state not in oauth_states:
-        raise HTTPException(status_code=400, detail="Invalid OAuth state")
-    oauth_states.discard(state)
     if not code:
         raise HTTPException(status_code=400, detail="Authorization code is missing")
 

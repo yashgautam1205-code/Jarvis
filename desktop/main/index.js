@@ -15,8 +15,8 @@ if (process.env.JARVIS_USER_DATA_DIR) {
   app.setPath('userData', path.join(app.getPath('appData'), 'JARVIS'));
 }
 const VITE_DEV_URL = 'http://localhost:3000';
-const MIN_WIDTH = 1200;
-const MIN_HEIGHT = 800;
+const MIN_WIDTH = 1000;
+const MIN_HEIGHT = 680;
 const DEFAULT_WIDTH = 1600;
 const DEFAULT_HEIGHT = 1000;
 const BG_COLOR = '#05080D';

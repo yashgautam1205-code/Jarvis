@@ -46,15 +46,15 @@ async def test_settings_update_applies_runtime_value_and_saves(client, monkeypat
         stored.append((key, value))
 
     monkeypatch.setattr(SettingsRepository, "set_setting", record_setting)
-    monkeypatch.setattr(settings, "ai_provider", "auto")
+    monkeypatch.setattr(settings, "voice_speed", 1.0)
     response = await client.put(
         "/api/settings",
-        json={"key": "ai_provider", "value": "ollama"},
+        json={"key": "voice_speed", "value": "1.4"},
     )
 
     assert response.status_code == 200
-    assert settings.ai_provider == "ollama"
-    assert stored == [("ai_provider", "ollama")]
+    assert settings.voice_speed == 1.4
+    assert stored == [("voice_speed", "1.4")]
     assert settings_api.SettingsUpdate(key="voice_speed", value="1.4").value == "1.4"
 
 
@@ -67,9 +67,6 @@ async def test_settings_reports_local_readiness_and_keyless_search(client, monke
     async def no_saved_settings(_db):
         return {}
 
-    async def local_provider():
-        return "ollama"
-
     async def local_status():
         return {
             "installed": True,
@@ -80,21 +77,74 @@ async def test_settings_reports_local_readiness_and_keyless_search(client, monke
             "guidance": "",
         }
 
+    async def active_provider():
+        return "gemini"
+
     monkeypatch.setattr(SettingsRepository, "get_all_settings", no_saved_settings)
-    monkeypatch.setattr(settings, "ai_provider", "ollama")
-    monkeypatch.setattr(ai_provider, "get_active_provider", local_provider)
+    monkeypatch.setattr(settings, "gemini_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key-not-real")
+    monkeypatch.setattr(ai_provider, "get_active_provider", active_provider)
+    monkeypatch.setattr(ai_provider, "status", lambda: {
+        "provider": "Google Gemini",
+        "enabled": True,
+        "configured": True,
+        "connection_status": "configured_not_tested",
+        "primary_model": "gemini-3.5-flash-lite",
+        "fallback_model": "gemini-3.8-flash",
+        "active_model": None,
+        "last_response_ms": None,
+        "last_success_at": None,
+        "last_fallback_used": False,
+        "fallback_count": 0,
+        "error_count": 0,
+        "last_usage": {},
+        "configuration_error": None,
+    })
     monkeypatch.setattr(ai_provider, "ollama_status", local_status)
 
     response = await client.get("/api/settings")
 
     assert response.status_code == 200
     data = response.json()
-    assert data["ai_provider"] == "ollama"
-    assert data["active_provider"] == "ollama"
+    assert data["ai_provider"] == "gemini"
+    assert data["active_provider"] == "gemini"
+    assert data["gemini_primary_model"] == "gemini-3.5-flash-lite"
     assert data["ollama_model_available"] is True
     assert data["search_available"] is True
+    assert "test-key-not-real" not in response.text
     assert "youtube_music_configured" not in data
     assert "spotify_music" not in data
+
+
+@pytest.mark.asyncio
+async def test_gemini_connection_check_requires_authenticated_explicit_request(client, monkeypatch):
+    from app.ai.provider import ai_provider
+
+    calls = []
+
+    async def test_connection():
+        calls.append(True)
+        return {
+            "success": True,
+            "provider": "Google Gemini",
+            "model": "gemini-primary-test",
+            "response_time_ms": 12,
+        }
+
+    monkeypatch.setattr(ai_provider, "test_connection", test_connection)
+    response = await client.post("/api/settings/gemini/test")
+
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    assert calls == [True]
+    assert "test-key-not-real" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_gemini_connection_check_rejects_anonymous_request(anonymous_client):
+    response = await anonymous_client.post("/api/settings/gemini/test")
+
+    assert response.status_code == 401
 
 
 @pytest.mark.asyncio

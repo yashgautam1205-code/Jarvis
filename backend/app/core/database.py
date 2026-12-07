@@ -116,6 +116,13 @@ async def _apply_sqlite_migrations(conn) -> None:
             ("priority", "VARCHAR(10) NOT NULL DEFAULT 'normal'"),
             ("snoozed_until", "DATETIME"),
         ],
+        "document_records": [
+            ("generated_path", "TEXT"),
+            ("field_sources", "TEXT NOT NULL DEFAULT '{}'"),
+        ],
+        "research_sources": [
+            ("publication_date", "VARCHAR(100)"),
+        ],
     }
     for table, columns in migrations.items():
         table_exists = await conn.exec_driver_sql(

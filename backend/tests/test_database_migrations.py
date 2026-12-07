@@ -86,6 +86,37 @@ async def test_legacy_research_operations_get_credit_reservation_columns():
 
 
 @pytest.mark.asyncio
+async def test_legacy_documents_and_sources_get_workflow_metadata_columns():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql(
+                "CREATE TABLE document_records (id TEXT PRIMARY KEY)"
+            )
+            await connection.exec_driver_sql(
+                "CREATE TABLE research_sources (id TEXT PRIMARY KEY)"
+            )
+            await _apply_sqlite_migrations(connection)
+            document_columns = {
+                row[1]
+                for row in (await connection.exec_driver_sql(
+                    "PRAGMA table_info(document_records)"
+                )).all()
+            }
+            source_columns = {
+                row[1]
+                for row in (await connection.exec_driver_sql(
+                    "PRAGMA table_info(research_sources)"
+                )).all()
+            }
+
+        assert {"generated_path", "field_sources"} <= document_columns
+        assert "publication_date" in source_columns
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_legacy_agent_plans_get_owner_column_and_index():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:

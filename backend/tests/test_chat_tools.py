@@ -259,7 +259,7 @@ async def test_chat_rejects_invalid_crawl_limit_and_enforces_single_crawl(client
     assert response.status_code == 200
     assert executed == [("olostep_crawl", 2)]
     results = response.json()["tool_results"]
-    assert "positive integer" in results[0]["result"]["error"]
+    assert "minimum" in results[0]["result"]["error"]
     assert "Only one Olostep crawl" in results[2]["result"]["error"]
 
 
@@ -521,26 +521,31 @@ async def test_streaming_media_command_exposes_failed_session_for_desktop_fallba
 
 
 @pytest.mark.asyncio
-async def test_streaming_chat_uses_single_completion_when_no_tool_is_needed(client, monkeypatch):
+async def test_streaming_chat_streams_without_a_second_provider_request(client, monkeypatch):
     from app.ai.provider import ai_provider
 
     calls = []
 
-    async def completion(_messages, **_kwargs):
-        calls.append("completion")
-        return {"role": "assistant", "content": "A single grounded answer."}
+    async def stream(_messages, **_kwargs):
+        calls.append("stream")
+        yield {"type": "content_delta", "content": "A single "}
+        yield {"type": "content_delta", "content": "grounded answer."}
+        yield {
+            "type": "done",
+            "provider": "gemini",
+            "model": "gemini-primary-test",
+            "tool_calls": [],
+            "usage": {},
+        }
 
-    async def unexpected_stream(*_args, **_kwargs):
-        raise AssertionError("Streaming should not run a second provider request.")
-
-    monkeypatch.setattr(ai_provider, "chat_completion", completion)
-    monkeypatch.setattr(ai_provider, "chat_completion_stream", unexpected_stream)
+    monkeypatch.setattr(ai_provider, "chat_completion_stream", stream)
 
     response = await client.post("/api/chat/stream", json={"message": "Answer once."})
 
     assert response.status_code == 200
-    assert response.text.count("A single grounded answer.") == 1
-    assert calls == ["completion"]
+    assert response.text.count('"content": "A single "') == 1
+    assert response.text.count('"content": "grounded answer."') == 1
+    assert calls == ["stream"]
 
 
 @pytest.mark.asyncio
@@ -548,35 +553,39 @@ async def test_streaming_chat_returns_final_tool_completion_without_extra_infere
     from app.ai.provider import ai_provider
     from app.tools.registry import tool_registry
 
-    completions = iter([
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{
-                "id": "call-time",
-                "function": {"name": "get_time", "arguments": "{}"},
-            }],
-        },
-        {"role": "assistant", "content": "It is noon.", "finish_reason": "stop"},
-    ])
     calls = []
 
-    async def completion(_messages, **_kwargs):
-        calls.append("completion")
-        return next(completions)
+    async def stream(_messages, **_kwargs):
+        calls.append("stream")
+        if len(calls) == 1:
+            yield {
+                "type": "done",
+                "provider": "gemini",
+                "model": "gemini-primary-test",
+                "tool_calls": [{
+                    "id": "call-time",
+                    "function": {"name": "get_time", "arguments": "{}"},
+                }],
+                "usage": {},
+            }
+            return
+        yield {"type": "content_delta", "content": "It is noon."}
+        yield {
+            "type": "done",
+            "provider": "gemini",
+            "model": "gemini-primary-test",
+            "tool_calls": [],
+            "usage": {},
+        }
 
     async def execute_tool(*_args, **_kwargs):
         return {"success": True, "result": {"time": "12:00"}}
 
-    async def unexpected_stream(*_args, **_kwargs):
-        raise AssertionError("Tool finalization should not invoke another completion.")
-
-    monkeypatch.setattr(ai_provider, "chat_completion", completion)
-    monkeypatch.setattr(ai_provider, "chat_completion_stream", unexpected_stream)
+    monkeypatch.setattr(ai_provider, "chat_completion_stream", stream)
     monkeypatch.setattr(tool_registry, "execute_tool", execute_tool)
 
     response = await client.post("/api/chat/stream", json={"message": "What time is it?"})
 
     assert response.status_code == 200
     assert "It is noon." in response.text
-    assert calls == ["completion", "completion"]
+    assert calls == ["stream", "stream"]

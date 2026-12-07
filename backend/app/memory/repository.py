@@ -18,6 +18,7 @@ from app.memory.models import (
     Message,
     Setting,
     Task,
+    ResearchRun,
     generate_uuid,
     utcnow,
 )
@@ -76,6 +77,14 @@ class ConversationRepository:
     @staticmethod
     async def delete_conversation(db: AsyncSession, conversation_id: str) -> bool:
         """Delete a conversation and all its messages."""
+        await db.execute(
+            update(ResearchRun)
+            .where(ResearchRun.conversation_id == conversation_id)
+            .values(conversation_id=None)
+        )
+        await db.execute(
+            delete(Message).where(Message.conversation_id == conversation_id)
+        )
         result = await db.execute(
             delete(Conversation).where(Conversation.id == conversation_id)
         )
@@ -231,12 +240,8 @@ class MemoryRepository:
 
     @staticmethod
     async def delete_memory(db: AsyncSession, memory_id: str) -> bool:
-        """Soft-delete a memory by deactivating it."""
-        result = await db.execute(
-            update(Memory)
-            .where(Memory.id == memory_id)
-            .values(is_active=False, updated_at=utcnow())
-        )
+        """Permanently remove a memory after the authenticated user requests deletion."""
+        result = await db.execute(delete(Memory).where(Memory.id == memory_id))
         await db.flush()
         return result.rowcount > 0
 

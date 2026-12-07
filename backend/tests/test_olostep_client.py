@@ -1,5 +1,7 @@
 """Mocked contract tests for the documented Olostep HTTP API."""
 
+import socket
+
 import httpx
 import pytest
 import json
@@ -10,6 +12,15 @@ from app.services.olostep import (
     OlostepConfigurationError,
     OlostepError,
 )
+
+
+def test_ordinary_tests_block_external_tcp_and_udp_sockets():
+    with socket.socket() as tcp_socket:
+        with pytest.raises(AssertionError, match="External network access is disabled"):
+            tcp_socket.connect(("203.0.113.10", 443))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
+        with pytest.raises(AssertionError, match="External network access is disabled"):
+            udp_socket.sendto(b"blocked", ("203.0.113.10", 53))
 
 
 async def _allow_public_url(_url):
@@ -117,13 +128,18 @@ async def test_map_and_crawl_are_bounded_and_use_documented_schemas(httpx_mock, 
 
 
 @pytest.mark.asyncio
-async def test_disabled_and_missing_credentials_fail_clearly():
+async def test_disabled_and_missing_credentials_fail_clearly(monkeypatch, httpx_mock):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "olostep_api_key", None)
+    monkeypatch.setattr(settings, "olostep_enabled", True)
     with pytest.raises(OlostepConfigurationError, match="disabled"):
         await OlostepClient("test-key", enabled=False).search("query")
     with pytest.raises(OlostepConfigurationError, match="OLOSTEP_API_KEY"):
         await OlostepClient(None, enabled=True).search("query")
     with pytest.raises(OlostepConfigurationError, match="OLOSTEP_API_KEY"):
         await OlostepClient("your-olostep-api-key", enabled=True).search("query")
+    assert httpx_mock.get_requests() == []
 
 
 @pytest.mark.asyncio

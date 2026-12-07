@@ -134,6 +134,19 @@ class AuthSession(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class OAuthState(Base):
+    """Short-lived, single-use OAuth CSRF state bound to its initiating user."""
+
+    __tablename__ = "oauth_states"
+    __table_args__ = (Index("ix_oauth_states_expiry", "expires_at"),)
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(String(36), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ApprovalRequest(Base):
     """A user-decision checkpoint for consequential actions."""
 
@@ -314,6 +327,8 @@ class DocumentRecord(Base):
     title: Mapped[str] = mapped_column(String(255))
     document_type: Mapped[str] = mapped_column(String(50), default="document")
     source_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    generated_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    field_sources: Mapped[str] = mapped_column(Text, default="{}")
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="draft")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -401,6 +416,7 @@ class ResearchSource(Base):
     url: Mapped[str] = mapped_column(String(4000))
     source_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     content_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    publication_date: Mapped[str | None] = mapped_column(String(100), nullable=True)
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     freshness: Mapped[str | None] = mapped_column(String(30), nullable=True)

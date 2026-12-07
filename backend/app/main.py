@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from app.core.config import settings
+from app.ai.provider import ai_provider
 from app.core.database import async_session_factory, init_db, close_db
 from app.core.logging import logger
 
@@ -23,7 +24,10 @@ from app.api.settings import router as settings_router
 from app.api.memory import router as memory_router
 from app.api.tools import router as tools_router
 from app.api.voice import router as voice_router
-from app.api.chief_of_staff import router as chief_of_staff_router
+from app.api.chief_of_staff import (
+    router as chief_of_staff_router,
+    stripe_webhook_router,
+)
 from app.api.google import router as google_router
 from app.core.workflow_scheduler import workflow_scheduler
 from app.core.payment_reconciliation_worker import stripe_reconciliation_worker
@@ -58,6 +62,7 @@ async def lifespan(app: FastAPI):
     await workflow_scheduler.stop()
     await stripe_reconciliation_worker.stop()
     wake_word_service.stop()
+    await ai_provider.close()
     await close_db()
 
 
@@ -87,6 +92,7 @@ app.include_router(memory_router, prefix="/api", tags=["Memory"], dependencies=p
 app.include_router(tools_router, prefix="/api", tags=["Tools"], dependencies=protected)
 app.include_router(voice_router, prefix="/api", tags=["Voice"])
 app.include_router(chief_of_staff_router, prefix="/api", tags=["Chief of Staff"], dependencies=protected)
+app.include_router(stripe_webhook_router, prefix="/api", tags=["Stripe webhooks"])
 app.include_router(google_router, prefix="/api", tags=["Google Integrations"], dependencies=protected)
 app.include_router(browser_router, prefix="/api", tags=["Browser Automation"], dependencies=protected)
 

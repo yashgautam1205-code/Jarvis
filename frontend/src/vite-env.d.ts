@@ -9,6 +9,9 @@ interface Window {
   electronAPI?: {
     isElectron?: boolean;
     platform?: string;
+    minimizeWindow?: () => Promise<void>;
+    maximizeWindow?: () => Promise<void>;
+    closeWindow?: () => Promise<void>;
     reportRendererReady?: () => Promise<{ ready: boolean; error?: string }>;
     openGoogleOAuth?: () => Promise<{ accepted: boolean; error?: string }>;
     getTrayEnabled?: () => Promise<{ enabled: boolean; visible?: boolean; error?: string }>;

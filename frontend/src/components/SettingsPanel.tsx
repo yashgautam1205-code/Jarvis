@@ -29,6 +29,9 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
   const [pullingModel, setPullingModel] = useState(false);
   const [modelMessage, setModelMessage] = useState('');
   const [pullProgress, setPullProgress] = useState(0);
+  const [geminiTestBusy, setGeminiTestBusy] = useState(false);
+  const [geminiTestMessage, setGeminiTestMessage] = useState('');
+  const [geminiTestError, setGeminiTestError] = useState('');
   const [spotifyDesktopStatus, setSpotifyDesktopStatus] = useState('Checking…');
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifyMessage, setSpotifyMessage] = useState('');
@@ -40,8 +43,6 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
   const [paymentStatus, setPaymentStatus] = useState<PaymentProviderStatus | null>(null);
   const [paymentError, setPaymentError] = useState('');
   const ollamaModels: string[] = Array.isArray(settings.ollama_models) ? settings.ollama_models : [];
-  const provider = String(settings.ai_provider || 'ollama');
-  const activeProvider = String(settings.active_provider || (settings.ollama_available ? 'ollama' : 'demo'));
 
   useEffect(() => {
     const getDesktopStatus = window.electronAPI?.getSpotifyDesktopStatus;
@@ -175,6 +176,31 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
     }
   };
 
+  const testGeminiConnection = async () => {
+    setGeminiTestBusy(true);
+    setGeminiTestMessage('');
+    setGeminiTestError('');
+    try {
+      const response = await fetch(apiUrl('settings/gemini/test'), { method: 'POST' });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result?.detail || `Gemini test returned HTTP ${response.status}.`);
+      }
+      if (!result.success) {
+        setGeminiTestError(result.error || 'Gemini connection test failed.');
+        return;
+      }
+      setGeminiTestMessage(
+        `Gemini accepted the test request (${result.model}, ${result.response_time_ms} ms).`,
+      );
+      onRefresh?.();
+    } catch (error) {
+      setGeminiTestError(error instanceof Error ? error.message : 'Gemini connection test failed.');
+    } finally {
+      setGeminiTestBusy(false);
+    }
+  };
+
   const launchSpotify = async () => {
     if (!window.electronAPI?.launchSpotifyDesktop) {
       setSpotifyMessage('Launching Spotify is available in the JARVIS Windows desktop app.');
@@ -206,93 +232,82 @@ export default function SettingsPanel({ settings, onUpdate, onRefresh }: Props) 
   return (
     <div className="space-y-6">
       {/* AI Settings */}
-      <Section title="AI Intelligence Engine">
-        <SettingRow label="AI Provider" value="">
-          <select
-            className="input-jarvis text-xs w-64"
-            value={provider === 'openai' ? 'openai' : 'ollama'}
-            onChange={e => onUpdate('ai_provider', e.target.value)}
-          >
-            <option value="ollama">Ollama (local, no API key)</option>
-            <option value="openai">OpenAI (optional hosted provider)</option>
-          </select>
-        </SettingRow>
-
-        {provider !== 'openai' && (
-          <SettingRow label="Local Ollama Model" value="">
-            <select
-              className="input-jarvis text-xs w-64"
-              value={String(settings.ollama_model || 'qwen3:8b')}
-              onChange={e => onUpdate('ollama_model', e.target.value)}
-            >
-              {[...new Set([
-                String(settings.ollama_model || 'qwen3:8b'),
-                'qwen3:8b',
-                'gemma3:4b',
-                ...ollamaModels,
-              ])].map(model => (
-                <option key={model} value={model}>
-                  {model}{ollamaModels.includes(model) ? ' (installed)' : ''}
-                </option>
-              ))}
-            </select>
-          </SettingRow>
-        )}
-
-        {provider === 'openai' && (
-          <SettingRow label="OpenAI Model" value={String(settings.ai_model || 'gpt-4o-mini')}>
-            <select
-              className="input-jarvis text-xs w-64"
-              value={String(settings.ai_model || 'gpt-4o-mini')}
-              onChange={e => onUpdate('ai_model', e.target.value)}
-            >
-              <option value="gpt-4o-mini">GPT-4o Mini (Fast & Efficient)</option>
-              <option value="gpt-4o">GPT-4o (High Intelligence)</option>
-              <option value="gpt-4-turbo">GPT-4 Turbo</option>
-              <option value="gpt-3.5-turbo">GPT-3.5 Turbo</option>
-            </select>
-          </SettingRow>
-        )}
-        {provider === 'openai' && !settings.openai_configured && (
-          <p role="status" className="text-xs text-jarvis-muted">
-            OpenAI is optional and not configured. Add OPENAI_API_KEY to the backend environment only if you want hosted AI; otherwise select Ollama.
+      <Section title="AI Provider — Google Gemini">
+        <SettingRow label="Provider" value="Google Gemini" />
+        <SettingRow label="Primary model" value={String(settings.gemini_primary_model || 'gemini-3.5-flash-lite')} />
+        <SettingRow label="Fallback model" value={String(settings.gemini_fallback_model || 'gemini-3.8-flash')} />
+        <SettingRow label="Active model" value={String(settings.gemini_active_model || 'Not used yet')} />
+        <SettingRow
+          label="Connection"
+          value={settings.gemini_connection_status === 'connected'
+            ? 'Connected'
+            : settings.gemini_connection_status === 'configured_not_tested'
+              ? 'Configured · not tested'
+              : settings.gemini_connection_status === 'disabled'
+                ? 'Disabled'
+                : 'API key missing'}
+        />
+        <SettingRow
+          label="Last response"
+          value={typeof settings.gemini_last_response_ms === 'number'
+            ? `${settings.gemini_last_response_ms} ms`
+            : 'No successful response yet'}
+        />
+        <SettingRow
+          label="Last successful request"
+          value={settings.gemini_last_success_at
+            ? new Date(settings.gemini_last_success_at).toLocaleString()
+            : 'Not available'}
+        />
+        <SettingRow
+          label="Fallback"
+          value={settings.gemini_last_fallback_used
+            ? `Used (${settings.gemini_fallback_count || 0} total)`
+            : `Not used (${settings.gemini_fallback_count || 0} total)`}
+        />
+        {settings.gemini_configuration_error && (
+          <p role="status" className="text-xs text-jarvis-warning">
+            {settings.gemini_configuration_error}
           </p>
         )}
+        {geminiTestError && <p role="alert" className="text-xs text-jarvis-error">{geminiTestError}</p>}
+        {geminiTestMessage && <p role="status" className="text-xs text-jarvis-success">{geminiTestMessage}</p>}
+        <button
+          type="button"
+          className="px-3 py-1.5 text-xs border border-jarvis-cyan/40 rounded text-jarvis-cyan disabled:opacity-50"
+          onClick={testGeminiConnection}
+          disabled={geminiTestBusy || !settings.gemini_enabled || !settings.gemini_configured}
+        >
+          {geminiTestBusy ? 'Testing Gemini…' : 'Test connection'}
+        </button>
+        <p className="text-xs text-jarvis-muted leading-relaxed">
+          A connection test sends one short request to Google only when you click the button. Chat prompts and relevant recent conversation or saved-memory context are sent to Google when used; avoid including sensitive information.
+        </p>
+      </Section>
 
-        {provider !== 'openai' && (
-          <div className="rounded border border-jarvis-cyan/20 bg-black/20 p-3 space-y-2">
-            <p className="text-xs text-jarvis-muted">
-              Ollama: {settings.ollama_available ? 'running' : settings.ollama_installed ? 'installed but not running' : 'not detected'}.
-              {' '}Configured model: {!settings.ollama_available ? 'not checked' : settings.ollama_model_available ? 'available' : 'not downloaded'}.
-            </p>
-            {!settings.ollama_model_available && (
-              <button
-                type="button"
-                className="px-3 py-1 text-xs border border-jarvis-cyan/40 rounded text-jarvis-cyan disabled:opacity-50"
-                onClick={pullModel}
-                disabled={pullingModel || !settings.ollama_available}
-              >
-                {pullingModel ? `Downloading… ${pullProgress}%` : `Download ${settings.ollama_model || 'qwen3:8b'}`}
-              </button>
-            )}
-            {!settings.ollama_available && <p className="text-xs text-jarvis-muted">{settings.ollama_guidance || 'Install Ollama from https://ollama.com/download, then start it.'}</p>}
-            {modelMessage && <p role="status" className="text-xs text-jarvis-muted">{modelMessage}</p>}
-          </div>
+      <Section title="Legacy local model — Ollama (inactive)">
+        <SettingRow
+          label="Local service"
+          value={settings.ollama_available ? 'Running · not used for AI responses' : 'Not running · not used for AI responses'}
+        />
+        <SettingRow
+          label="Configured model"
+          value={`${settings.ollama_model || 'qwen3:8b'} · ${settings.ollama_model_available ? 'downloaded' : 'not downloaded'}`}
+        />
+        {!settings.ollama_model_available && (
+          <button
+            type="button"
+            className="px-3 py-1 text-xs border border-jarvis-border rounded text-jarvis-muted disabled:opacity-50"
+            onClick={pullModel}
+            disabled={pullingModel || !settings.ollama_available}
+          >
+            {pullingModel ? `Downloading… ${pullProgress}%` : `Download ${settings.ollama_model || 'qwen3:8b'}`}
+          </button>
         )}
-
-        <SettingRow label="Active Status" value="">
-          <div className="flex items-center gap-2">
-            <span className={`text-xs font-mono px-2 py-0.5 rounded ${
-              activeProvider === 'ollama' ? 'bg-jarvis-cyan/10 text-jarvis-cyan border border-jarvis-cyan/30' :
-              activeProvider === 'openai' ? 'bg-jarvis-success/10 text-jarvis-success border border-jarvis-success/30' :
-              'bg-jarvis-warning/10 text-jarvis-warning border border-jarvis-warning/30'
-            }`}>
-              {activeProvider === 'ollama' ? `Local Ollama (${settings.ollama_model || 'qwen3:8b'})` :
-               activeProvider === 'openai' ? `OpenAI Cloud (${settings.ai_model || 'gpt-4o-mini'})` :
-               settings.ollama_guidance || 'Local AI is not ready'}
-            </span>
-          </div>
-        </SettingRow>
+        {modelMessage && <p role="status" className="text-xs text-jarvis-muted">{modelMessage}</p>}
+        <p className="text-xs text-jarvis-muted">
+          Existing Ollama settings and installation are preserved. Gemini is the only AI provider used by chat.
+        </p>
       </Section>
 
       <Section title="Live Web Search">

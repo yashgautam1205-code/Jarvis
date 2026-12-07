@@ -725,10 +725,15 @@ async def test_spending_limit_blocks_over_limit_payment(client):
 
 
 @pytest.mark.asyncio
-async def test_pdf_extraction_persists_document(client):
+async def test_pdf_extraction_persists_document(client, tmp_path, monkeypatch):
     from io import BytesIO
+    from pathlib import Path
     from pypdf import PdfWriter
+    from app.core.config import settings
+    from app.core.database import async_session_factory
+    from app.memory.models import DocumentRecord
 
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "jarvis.db"))
     buffer = BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
@@ -737,17 +742,43 @@ async def test_pdf_extraction_persists_document(client):
 
     response = await client.post(
         "/api/documents/extract",
-        files={"file": ("test.pdf", buffer.getvalue(), "application/pdf")},
+        files={"file": ("..\\..\\test.pdf", buffer.getvalue(), "application/pdf")},
     )
     assert response.status_code == 200
     assert response.json()["filename"] == "test.pdf"
     assert response.json()["page_count"] == 1
+    assert response.json()["selectable_text_present"] is False
+    assert response.json()["ocr_supported"] is False
+    async with async_session_factory() as db:
+        record = await db.get(DocumentRecord, response.json()["document_id"])
+    assert record.source_path is not None
+    assert Path(record.source_path).is_file()
+
+
+@pytest.mark.asyncio
+async def test_pdf_upload_rejects_malformed_and_unsupported_files(client, tmp_path, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "jarvis.db"))
+    unsupported = await client.post(
+        "/api/documents/extract",
+        files={"file": ("notes.txt", b"not a PDF", "text/plain")},
+    )
+    malformed = await client.post(
+        "/api/documents/extract",
+        files={"file": ("malformed.pdf", b"not a PDF", "application/pdf")},
+    )
+    assert unsupported.status_code == 415
+    assert malformed.status_code == 422
+    assert malformed.json()["detail"] == "PDF could not be parsed"
+    assert not (tmp_path / "documents").exists()
 
 
 @pytest.mark.asyncio
 async def test_pdf_form_fill_preserves_fields_and_requires_approval(client, tmp_path, monkeypatch):
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+    from io import BytesIO
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "allowed_directories", str(tmp_path))
@@ -758,6 +789,7 @@ async def test_pdf_form_fill_preserves_fields_and_requires_approval(client, tmp_
         NameObject("/FT"): NameObject("/Tx"),
         NameObject("/T"): TextStringObject("applicant_name"),
         NameObject("/V"): TextStringObject(""),
+        NameObject("/Ff"): NumberObject(2),
         NameObject("/Type"): NameObject("/Annot"),
         NameObject("/Subtype"): NameObject("/Widget"),
         NameObject("/Rect"): ArrayObject([
@@ -767,10 +799,23 @@ async def test_pdf_form_fill_preserves_fields_and_requires_approval(client, tmp_
         NameObject("/P"): page.indirect_reference,
     })
     field_reference = writer._add_object(field)
-    page[NameObject("/Annots")] = ArrayObject([field_reference])
+    date_field = DictionaryObject({
+        NameObject("/FT"): NameObject("/Tx"),
+        NameObject("/T"): TextStringObject("birth_date"),
+        NameObject("/V"): TextStringObject(""),
+        NameObject("/Type"): NameObject("/Annot"),
+        NameObject("/Subtype"): NameObject("/Widget"),
+        NameObject("/Rect"): ArrayObject([
+            NumberObject(10), NumberObject(40), NumberObject(150), NumberObject(60),
+        ]),
+        NameObject("/F"): NumberObject(4),
+        NameObject("/P"): page.indirect_reference,
+    })
+    date_field_reference = writer._add_object(date_field)
+    page[NameObject("/Annots")] = ArrayObject([field_reference, date_field_reference])
     writer._root_object.update({
         NameObject("/AcroForm"): DictionaryObject({
-            NameObject("/Fields"): ArrayObject([field_reference]),
+            NameObject("/Fields"): ArrayObject([field_reference, date_field_reference]),
         }),
     })
     writer.write(source_path)
@@ -785,6 +830,30 @@ async def test_pdf_form_fill_preserves_fields_and_requires_approval(client, tmp_
     )
     document_id = document.json()["id"]
     fields = {"applicant_name": "JARVIS Test"}
+    missing = await client.post(
+        f"/api/documents/{document_id}/fill",
+        json={"fields": {}},
+    )
+    assert missing.status_code == 409
+    assert missing.json()["detail"]["missing_fields"] == ["applicant_name"]
+    blank_required = await client.post(
+        f"/api/documents/{document_id}/fill",
+        json={"fields": {"applicant_name": "", "birth_date": "2025-01-02"}},
+    )
+    assert blank_required.status_code == 409
+    assert blank_required.json()["detail"]["missing_fields"] == ["applicant_name"]
+    unknown = await client.post(
+        f"/api/documents/{document_id}/fill",
+        json={"fields": {"unlisted": "JARVIS Test"}},
+    )
+    assert unknown.status_code == 422
+    invalid_date = await client.post(
+        f"/api/documents/{document_id}/fill",
+        json={"fields": {"applicant_name": "JARVIS Test", "birth_date": "2025-1-2"}},
+    )
+    assert invalid_date.status_code == 422
+    assert "YYYY-MM-DD" in invalid_date.json()["detail"]
+    fields["birth_date"] = "2025-01-02"
     pending = await client.post(
         f"/api/documents/{document_id}/fill",
         json={"fields": fields},
@@ -802,9 +871,151 @@ async def test_pdf_form_fill_preserves_fields_and_requires_approval(client, tmp_
         json={"fields": fields, "approval_id": approval_id},
     )
     assert filled.status_code == 200
-    output_path = source_path.with_name("intake-form-filled.pdf")
-    assert output_path.is_file()
-    assert PdfReader(str(output_path)).get_fields()["applicant_name"]["/V"] == "JARVIS Test"
+    assert filled.json()["download_url"] == f"/api/documents/{document_id}/file"
+    assert filled.json()["field_sources"] == {
+        "applicant_name": "user_confirmed",
+        "birth_date": "user_confirmed",
+    }
+    assert source_path.is_file()
+    downloaded = await client.get(filled.json()["download_url"])
+    assert downloaded.status_code == 200
+    completed = PdfReader(BytesIO(downloaded.content))
+    assert completed.get_fields()["applicant_name"]["/V"] == "JARVIS Test"
+    assert completed.get_fields()["birth_date"]["/V"] == "2025-01-02"
+
+    submission_pending = await client.post(
+        f"/api/documents/{document_id}/submit",
+        json={"destination": "Example filing service"},
+    )
+    assert submission_pending.status_code == 202
+    submission_approval = submission_pending.headers["x-approval-id"]
+    assert (await client.post(
+        f"/api/approvals/{submission_approval}/resolve",
+        json={"decision": "approved"},
+    )).status_code == 200
+    submission = await client.post(
+        f"/api/documents/{document_id}/submit",
+        json={
+            "destination": "Example filing service",
+            "approval_id": submission_approval,
+        },
+    )
+    assert submission.status_code == 200
+    assert submission.json()["submitted"] is False
+    assert submission.json()["external_provider_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_retention_purge_requires_approval_and_preserves_owned_and_audit_data(
+    client, tmp_path, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.config import settings
+    from app.core.database import async_session_factory
+    from app.memory.models import (
+        AuditLog,
+        Conversation,
+        DocumentRecord,
+        Message,
+        ResearchOperation,
+        ResearchRun,
+        ResearchSource,
+    )
+
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "jarvis.db"))
+    old = datetime.now(timezone.utc) - timedelta(days=400)
+    document_root = tmp_path / "documents"
+    document_root.mkdir()
+    source_file = document_root / "source.pdf"
+    generated_file = document_root / "completed.pdf"
+    source_file.write_bytes(b"source")
+    generated_file.write_bytes(b"completed")
+    async with async_session_factory() as db:
+        conversation = Conversation(title="Expired conversation", created_at=old, updated_at=old)
+        local_run = ResearchRun(
+            owner_user_id="local-user",
+            request="Expired research",
+            status="completed",
+            created_at=old,
+        )
+        foreign_run = ResearchRun(
+            owner_user_id="another-user",
+            request="Other user's research",
+            status="completed",
+            created_at=old,
+        )
+        document = DocumentRecord(
+            title="Expired form",
+            document_type="pdf",
+            source_path=str(source_file),
+            generated_path=str(generated_file),
+            created_at=old,
+            updated_at=old,
+        )
+        db.add_all([conversation, local_run, foreign_run, document])
+        await db.flush()
+        db.add_all([
+            Message(conversation_id=conversation.id, role="user", content="Private text"),
+            ResearchSource(
+                research_run_id=local_run.id,
+                owner_user_id="local-user",
+                url="https://example.org",
+                title="Expired source",
+            ),
+            ResearchOperation(
+                research_run_id=local_run.id,
+                owner_user_id="local-user",
+                operation="search",
+                status="completed",
+                credits_consumed=4,
+            ),
+            AuditLog(action="retention.test", status="success"),
+        ])
+        local_run_id = local_run.id
+        foreign_run_id = foreign_run.id
+        document_id = document.id
+        await db.commit()
+
+    preview = await client.post("/api/data-retention/preview")
+    assert preview.status_code == 200
+    assert preview.json()["eligible_records"] == {
+        "conversations": 1,
+        "research_runs": 1,
+        "notifications": 0,
+        "documents": 1,
+    }
+    assert source_file.is_file() and generated_file.is_file()
+    pending = await client.post("/api/data-retention/purge", json={})
+    assert pending.status_code == 202
+    approval_id = pending.headers["x-approval-id"]
+    approved = await client.post(
+        f"/api/approvals/{approval_id}/resolve",
+        json={"decision": "approved"},
+    )
+    assert approved.status_code == 200
+    purged = await client.post(
+        "/api/data-retention/purge",
+        json={"approval_id": approval_id},
+    )
+    assert purged.status_code == 200
+    assert purged.json()["managed_files_deleted"] == 2
+    assert not source_file.exists() and not generated_file.exists()
+
+    async with async_session_factory() as db:
+        assert await db.get(DocumentRecord, document_id) is None
+        assert await db.get(ResearchRun, local_run_id) is None
+        assert await db.get(ResearchRun, foreign_run_id) is not None
+        operations = (
+            await db.execute(select(ResearchOperation).where(
+                ResearchOperation.owner_user_id == "local-user"
+            ))
+        ).scalars().all()
+        assert len(operations) == 1
+        assert operations[0].research_run_id is None
+        assert operations[0].credits_consumed == 4
+        audit_rows = (await db.execute(select(AuditLog))).scalars().all()
+        assert any(row.action == "retention.test" for row in audit_rows)
 
 
 @pytest.mark.asyncio
@@ -1495,6 +1706,74 @@ async def test_stripe_webhook_signature_expiry_and_replay_handling(client, monke
         assert payment.status == "expired"
         assert reservation.status == "released"
         assert stored_event is not None
+
+
+@pytest.mark.asyncio
+async def test_stripe_webhook_is_public_but_requires_signature_and_cannot_apply_unsigned_payment(
+    anonymous_client, monkeypatch
+):
+    from app.core.database import async_session_factory
+    from app.memory.models import PaymentRecord
+
+    secret = "whsec_test_secret"
+    monkeypatch.setattr(settings, "stripe_webhook_secret", secret)
+    payment = PaymentRecord(
+        provider="stripe",
+        provider_session_id="cs_test_unsigned_webhook",
+        amount=7.25,
+        currency="USD",
+        description="Unsigned webhook",
+        status="checkout_created",
+        approval_id="approval-unsigned-webhook",
+    )
+    async with async_session_factory() as db:
+        db.add(payment)
+        await db.commit()
+        payment_id = payment.id
+
+    event = {
+        "id": "evt_test_unsigned_webhook",
+        "type": "checkout.session.completed",
+        "livemode": False,
+        "data": {
+            "object": {
+                "id": "cs_test_unsigned_webhook",
+                "client_reference_id": "approval-unsigned-webhook",
+                "metadata": {"jarvis_approval_id": "approval-unsigned-webhook"},
+                "currency": "usd",
+                "amount_total": 725,
+                "status": "complete",
+                "payment_status": "paid",
+            },
+        },
+    }
+    payload = json.dumps(event, separators=(",", ":")).encode()
+    unsigned = await anonymous_client.post(
+        "/api/finance/webhooks/stripe",
+        content=payload,
+    )
+    assert unsigned.status_code == 400
+    async with async_session_factory() as db:
+        unchanged = await db.get(PaymentRecord, payment_id)
+        assert unchanged.status == "checkout_created"
+
+    malformed_payload = b"{not-json"
+    malformed = await anonymous_client.post(
+        "/api/finance/webhooks/stripe",
+        content=malformed_payload,
+        headers={"Stripe-Signature": _stripe_signature(malformed_payload, secret)},
+    )
+    assert malformed.status_code == 400
+
+    signed = await anonymous_client.post(
+        "/api/finance/webhooks/stripe",
+        content=payload,
+        headers={"Stripe-Signature": _stripe_signature(payload, secret)},
+    )
+    assert signed.status_code == 200
+    async with async_session_factory() as db:
+        updated = await db.get(PaymentRecord, payment_id)
+        assert updated.status == "paid"
 
 
 @pytest.mark.asyncio

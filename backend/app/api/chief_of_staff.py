@@ -1,15 +1,17 @@
 """Persistent Chief-of-Staff task, approval, workflow and data APIs."""
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, or_, select, update
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
@@ -40,6 +42,12 @@ from app.memory.models import (
     WorkflowRecoveryEvent,
     WorkflowRun,
     LocalUser,
+    Conversation,
+    Message,
+    ResearchRun,
+    ResearchSource,
+    ResearchOperation,
+    ResearchCacheEntry,
 )
 from app.security.audit import audit_tool_execution
 from app.security.approvals import APPROVAL_TTL, canonical_parameters, require_approved_action
@@ -52,6 +60,7 @@ from app.core.payment_reconciliation_policy import LEASE_SECONDS, retry_delay_se
 from app.services.reminder_recurrence import get_timezone, normalize_local_datetime
 
 router = APIRouter()
+stripe_webhook_router = APIRouter()
 
 
 class ApprovalCreate(BaseModel):
@@ -137,6 +146,134 @@ class AgentPlanCreate(BaseModel):
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _document_storage_root() -> Path:
+    root = Path(settings.database_path).resolve().parent / "documents"
+    root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
+
+
+def _pdf_field_details(fields: dict[str, Any]) -> list[dict[str, Any]]:
+    details = []
+    for name, field in fields.items():
+        field_type = str(field.get("/FT", ""))
+        raw_options = field.get("/Opt", [])
+        options = []
+        if isinstance(raw_options, (list, tuple)):
+            for option in raw_options:
+                if isinstance(option, (list, tuple)) and option:
+                    options.append(str(option[0]))
+                else:
+                    options.append(str(option))
+        flags = int(field.get("/Ff", 0) or 0)
+        details.append({
+            "name": name,
+            "label": str(field.get("/TU") or field.get("/T") or name),
+            "type": field_type,
+            "required": bool(flags & 2),
+            "current_value": str(field.get("/V", "")),
+            "options": options,
+        })
+    return details
+
+
+def _pdf_mapping_suggestions(fields: dict[str, Any], text: str) -> list[dict[str, Any]]:
+    lines = text.splitlines()
+    suggestions = []
+    for name, field in fields.items():
+        label = str(field.get("/TU") or field.get("/T") or name)
+        normalized_label = " ".join(re.sub(r"[^a-z0-9]+", " ", label.lower()).split())
+        matches = []
+        for line in lines:
+            match = re.match(r"^\s*(.*?)\s*[:\-]\s*(.*?)\s*$", line)
+            if not match:
+                continue
+            candidate_label = " ".join(
+                re.sub(r"[^a-z0-9]+", " ", match.group(1).lower()).split()
+            )
+            value = match.group(2).strip()
+            if candidate_label == normalized_label and value:
+                matches.append(value)
+        unique_matches = list(dict.fromkeys(matches))
+        if len(unique_matches) == 1:
+            suggestions.append({
+                "field": name,
+                "suggested_value": unique_matches[0],
+                "source": "extracted_text_unconfirmed",
+                "requires_user_confirmation": True,
+            })
+        elif len(unique_matches) > 1:
+            suggestions.append({
+                "field": name,
+                "suggested_value": None,
+                "source": "extracted_text",
+                "status": "ambiguous",
+                "requires_user_confirmation": True,
+            })
+        else:
+            suggestions.append({
+                "field": name,
+                "suggested_value": None,
+                "source": None,
+                "status": "needs_user_input",
+                "requires_user_confirmation": True,
+            })
+    return suggestions
+
+
+def _retention_cutoffs() -> dict[str, datetime]:
+    today = datetime.now(timezone.utc).date()
+    periods = {
+        "conversations": 365,
+        "research_runs": 90,
+        "notifications": 90,
+        "documents": 365,
+    }
+    return {
+        name: datetime.combine(today - timedelta(days=days), datetime.min.time(), timezone.utc)
+        for name, days in periods.items()
+    }
+
+
+async def _retention_counts(
+    db: AsyncSession,
+    owner_user_id: str,
+    cutoffs: dict[str, datetime],
+) -> dict[str, int]:
+    conversation_count = await db.scalar(
+        select(func.count(Conversation.id)).where(
+            Conversation.updated_at < cutoffs["conversations"]
+        )
+    )
+    research_count = await db.scalar(
+        select(func.count(ResearchRun.id)).where(
+            ResearchRun.owner_user_id == owner_user_id,
+            ResearchRun.created_at < cutoffs["research_runs"],
+            ResearchRun.status.notin_(("pending", "running", "in_progress")),
+        )
+    )
+    notification_count = await db.scalar(
+        select(func.count(ReminderNotification.id)).where(
+            ReminderNotification.owner_user_id == owner_user_id,
+            ReminderNotification.delivered_at < cutoffs["notifications"],
+            or_(
+                ReminderNotification.read_at.is_not(None),
+                ReminderNotification.completed_at.is_not(None),
+            ),
+        )
+    )
+    document_count = await db.scalar(
+        select(func.count(DocumentRecord.id)).where(
+            DocumentRecord.updated_at < cutoffs["documents"]
+        )
+    )
+    return {
+        "conversations": int(conversation_count or 0),
+        "research_runs": int(research_count or 0),
+        "notifications": int(notification_count or 0),
+        "documents": int(document_count or 0),
+    }
 
 
 @router.get("/approvals")
@@ -635,12 +772,26 @@ class RefundFollowUp(BaseModel):
 
 
 class PDFFillRequest(BaseModel):
-    fields: dict[str, str] = Field(default_factory=dict)
+    fields: dict[str, str] = Field(default_factory=dict, max_length=200)
     approval_id: str | None = None
+
+    @field_validator("fields")
+    @classmethod
+    def validate_pdf_field_values(cls, values: dict[str, str]) -> dict[str, str]:
+        if any(
+            not name or len(name) > 200 or len(value) > 4096 or "\x00" in value
+            for name, value in values.items()
+        ):
+            raise ValueError("PDF field names or values exceed the supported limits")
+        return values
 
 
 class DocumentSubmitRequest(BaseModel):
     destination: str = Field(min_length=3, max_length=2000)
+    approval_id: str | None = None
+
+
+class RetentionPurgeRequest(BaseModel):
     approval_id: str | None = None
 
 
@@ -1704,7 +1855,7 @@ async def reconcile_payment(
     return await _reconcile_payment(payment_id, db, current_user)
 
 
-@router.post("/finance/webhooks/stripe")
+@stripe_webhook_router.post("/finance/webhooks/stripe")
 async def receive_stripe_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     secret = settings.stripe_webhook_secret
     if not secret or not secret.startswith("whsec_"):
@@ -1984,34 +2135,85 @@ async def extract_document(file: UploadFile = File(...), db: AsyncSession = Depe
         raise HTTPException(status_code=400, detail="A PDF file is required")
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=415, detail="Only PDF documents are supported")
-    content = await file.read()
+    content = await file.read(25 * 1024 * 1024 + 1)
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="PDF exceeds the 25 MB limit")
     try:
         from io import BytesIO
         from pypdf import PdfReader
         reader = PdfReader(BytesIO(content))
+        if reader.is_encrypted:
+            raise HTTPException(status_code=422, detail="Encrypted PDFs are not supported")
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        form_fields = reader.get_fields() or {}
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"PDF could not be parsed: {exc}") from exc
+        raise HTTPException(status_code=422, detail="PDF could not be parsed") from exc
     summary = " ".join(text.split())[:2000]
+    filename = file.filename.replace("\\", "/").rsplit("/", 1)[-1]
+    from app.security.validator import sanitize_filename
+    safe_filename = sanitize_filename(filename) or "uploaded.pdf"
+    source_path = _document_storage_root() / f"{uuid.uuid4().hex}.pdf"
     record = DocumentRecord(
-        title=file.filename,
+        title=safe_filename,
         document_type="pdf",
+        source_path=str(source_path),
         summary=summary,
         status="extracted",
     )
-    db.add(record)
-    await db.flush()
-    await audit_tool_execution(db, "document.extract", {"filename": file.filename}, "PDF text extracted", "success")
-    await db.commit()
+    created_source = False
+    try:
+        with source_path.open("xb") as handle:
+            created_source = True
+            handle.write(content)
+        db.add(record)
+        await db.flush()
+        await audit_tool_execution(
+            db,
+            "document.extract",
+            {"document_id": record.id},
+            "PDF text and form fields extracted",
+            "success",
+        )
+        await db.commit()
+    except Exception:
+        if created_source:
+            source_path.unlink(missing_ok=True)
+        raise
     return {
         "document_id": record.id,
-        "filename": file.filename,
+        "filename": safe_filename,
         "page_count": len(reader.pages),
         "text": text[:100000],
         "summary": summary,
+        "selectable_text_present": bool(text.strip()),
+        "ocr_supported": False,
+        "fields": _pdf_field_details(form_fields),
+        "mapping_suggestions": _pdf_mapping_suggestions(form_fields, text),
     }
+
+
+@router.get("/documents/{document_id}/file")
+async def download_document(document_id: str, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(DocumentRecord).where(DocumentRecord.id == document_id))
+    record = result.scalar_one_or_none()
+    if not record:
+        raise HTTPException(status_code=404, detail="Document not found")
+    file_path = record.generated_path or record.source_path
+    if not file_path:
+        raise HTTPException(status_code=404, detail="Document file is not available")
+    from app.security.validator import sanitize_filename, validate_path
+    valid, reason = validate_path(file_path)
+    if not valid:
+        raise HTTPException(status_code=403, detail=reason)
+    path = Path(file_path).resolve()
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Document file is not available")
+    filename = sanitize_filename(record.title) or "document.pdf"
+    if record.generated_path:
+        filename = f"{Path(filename).stem}-completed.pdf"
+    return FileResponse(str(path), media_type="application/pdf", filename=filename)
 
 
 @router.post("/documents/{document_id}/fill")
@@ -2027,6 +2229,79 @@ async def fill_document(
         raise HTTPException(status_code=404, detail="Document not found")
     if not record.source_path:
         raise HTTPException(status_code=409, detail="Document source path is not configured")
+    if record.generated_path:
+        raise HTTPException(status_code=409, detail="Document has already been prepared")
+
+    source = Path(record.source_path)
+    from app.security.validator import validate_path
+    valid, reason = validate_path(str(source))
+    if not valid:
+        raise HTTPException(status_code=403, detail=reason)
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="Document source file is not available")
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(str(source))
+        pdf_fields = reader.get_fields() or {}
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="PDF form could not be read") from exc
+    if not pdf_fields:
+        raise HTTPException(status_code=409, detail="PDF does not contain fillable form fields")
+    unknown_fields = sorted(set(payload.fields) - set(pdf_fields))
+    if unknown_fields:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "One or more fields are not present in the PDF", "fields": unknown_fields},
+        )
+    for field_name, value in payload.fields.items():
+        field = pdf_fields[field_name]
+        field_type = str(field.get("/FT", ""))
+        if field_type not in {"/Tx", "/Ch"}:
+            raise HTTPException(
+                status_code=422,
+                detail=f"PDF field '{field_name}' has unsupported type {field_type or 'unknown'}",
+            )
+        if len(value) > 4096 or "\x00" in value:
+            raise HTTPException(status_code=422, detail=f"PDF field '{field_name}' has an invalid value")
+        label = re.sub(
+            r"[_-]+",
+            " ",
+            str(field.get("/TU") or field.get("/T") or field_name).lower(),
+        )
+        if re.search(r"\b(date|dob|birth)\b", label):
+            try:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                    raise ValueError
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"PDF date field '{field_name}' must use YYYY-MM-DD",
+                ) from exc
+        options = _pdf_field_details({field_name: field})[0]["options"]
+        if field_type == "/Ch" and options and value not in options:
+            raise HTTPException(
+                status_code=422,
+                detail=f"PDF field '{field_name}' must match one of its listed options",
+            )
+    missing_fields = [
+        name
+        for name, field in pdf_fields.items()
+        if int(field.get("/Ff", 0) or 0) & 2
+        and not (
+            payload.fields[name].strip()
+            if name in payload.fields
+            else str(field.get("/V", "")).strip()
+        )
+    ]
+    if missing_fields:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Required fields need user-provided values",
+                "missing_fields": missing_fields,
+            },
+        )
 
     approval = await require_approved_action(
         db,
@@ -2044,36 +2319,61 @@ async def fill_document(
             headers={"X-Approval-ID": approval.id},
         )
 
-    from pathlib import Path
-    from app.security.validator import validate_path
-    source = Path(record.source_path)
-    valid, reason = validate_path(str(source))
-    if not valid:
-        raise HTTPException(status_code=403, detail=reason)
+    output = source.with_name(f"{source.stem}-filled-{uuid.uuid4().hex}.pdf")
+    valid_output, reason_output = validate_path(str(output))
+    if not valid_output:
+        raise HTTPException(status_code=403, detail=reason_output)
+    created_output = False
     try:
         from pypdf import PdfReader, PdfWriter
-        reader = PdfReader(str(source))
         writer = PdfWriter()
         writer.clone_document_from_reader(reader)
         for page in writer.pages:
             writer.update_page_form_field_values(page, payload.fields)
-        output = source.with_name(f"{source.stem}-filled.pdf")
-        valid_output, reason_output = validate_path(str(output))
-        if not valid_output:
-            raise HTTPException(status_code=403, detail=reason_output)
-        with output.open("wb") as handle:
+        with output.open("xb") as handle:
+            created_output = True
             writer.write(handle)
+        verified_fields = PdfReader(str(output)).get_fields() or {}
+        if any(
+            name not in verified_fields
+            or str(verified_fields[name].get("/V", "")) != value
+            for name, value in payload.fields.items()
+        ):
+            raise ValueError("Completed PDF did not retain all requested field values")
     except HTTPException:
+        if created_output:
+            output.unlink(missing_ok=True)
         raise
     except Exception as exc:
+        if created_output:
+            output.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"PDF form could not be filled: {exc}") from exc
 
     record.status = "prepared"
-    record.source_path = str(output)
-    await db.flush()
-    await audit_tool_execution(db, "document.fill", {"document_id": document_id, "field_names": list(payload.fields)}, str(output), "success")
-    await db.commit()
-    return {"prepared": True, "document_id": document_id, "output_path": str(output)}
+    record.generated_path = str(output)
+    record.field_sources = json.dumps({
+        field_name: "user_confirmed" for field_name in payload.fields
+    })
+    try:
+        await db.flush()
+        await audit_tool_execution(
+            db,
+            "document.fill",
+            {"document_id": document_id, "field_names": list(payload.fields)},
+            "Completed PDF created and verified",
+            "success",
+        )
+        await db.commit()
+    except Exception:
+        if created_output:
+            output.unlink(missing_ok=True)
+        raise
+    return {
+        "prepared": True,
+        "document_id": document_id,
+        "download_url": f"/api/documents/{document_id}/file",
+        "field_sources": json.loads(record.field_sources),
+    }
 
 
 @router.post("/documents/{document_id}/submit")
@@ -2120,6 +2420,217 @@ async def submit_document(
         "status": record.status,
         "external_provider_verified": False,
         "message": "The document was approved but external submission is blocked until a supported filing provider is configured.",
+    }
+
+
+@router.get("/data-retention/policy")
+async def data_retention_policy():
+    return {
+        "automatic_deletion": False,
+        "user_approval_required": True,
+        "policies": {
+            "conversations": {"retention_days": 365, "basis": "last updated"},
+            "research_runs": {"retention_days": 90, "basis": "created; active runs preserved"},
+            "notifications": {
+                "retention_days": 90,
+                "basis": "delivery date; unread notifications preserved",
+            },
+            "documents": {"retention_days": 365, "basis": "last updated"},
+            "research_cache": {
+                "retention": "configured cache TTL",
+                "automatic_on_lookup": True,
+            },
+            "oauth_state": {"retention": "10 minutes", "single_use": True},
+            "memories": {
+                "retention": "until user deletion",
+                "deletion_endpoint": "/api/memories/{memory_id}",
+            },
+            "workflow_history": {
+                "retention": "retained for operational recovery",
+                "automatic_deletion": False,
+            },
+        },
+        "preserved_records": [
+            "audit logs",
+            "payment and webhook records",
+            "workflow recovery history",
+            "provider usage records",
+            "connected-account credentials",
+        ],
+        "scope_note": (
+            "The local JARVIS installation has one authenticated account; "
+            "conversation and document records are scoped to that account."
+        ),
+    }
+
+
+@router.post("/data-retention/preview")
+async def preview_data_retention(
+    db: AsyncSession = Depends(get_db),
+    current_user: LocalUser = Depends(get_current_user),
+):
+    cutoffs = _retention_cutoffs()
+    return {
+        "eligible_records": await _retention_counts(db, current_user.id, cutoffs),
+        "cutoffs": {name: value.isoformat() for name, value in cutoffs.items()},
+        "deleted": False,
+    }
+
+
+@router.post("/data-retention/purge")
+async def purge_expired_user_data(
+    payload: RetentionPurgeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: LocalUser = Depends(get_current_user),
+):
+    cutoffs = _retention_cutoffs()
+    counts = await _retention_counts(db, current_user.id, cutoffs)
+    parameters = {
+        "eligible_records": counts,
+        "cutoffs": {name: value.isoformat() for name, value in cutoffs.items()},
+    }
+    approval = await require_approved_action(
+        db,
+        current_user.id,
+        payload.approval_id,
+        "data.retention.purge",
+        f"Delete expired JARVIS data: {counts}",
+        parameters,
+        5,
+    )
+    if approval.status == "pending":
+        raise HTTPException(
+            status_code=202,
+            detail="Level 5 approval required to delete expired data",
+            headers={"X-Approval-ID": approval.id},
+        )
+
+    conversation_ids = list((
+        await db.execute(
+            select(Conversation.id).where(
+                Conversation.updated_at < cutoffs["conversations"]
+            )
+        )
+    ).scalars().all())
+    if conversation_ids:
+        await db.execute(
+            update(ResearchRun)
+            .where(ResearchRun.conversation_id.in_(conversation_ids))
+            .values(conversation_id=None)
+        )
+        await db.execute(delete(Message).where(Message.conversation_id.in_(conversation_ids)))
+        await db.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
+
+    research_ids = list((
+        await db.execute(
+            select(ResearchRun.id).where(
+                ResearchRun.owner_user_id == current_user.id,
+                ResearchRun.created_at < cutoffs["research_runs"],
+                ResearchRun.status.notin_(("pending", "running", "in_progress")),
+            )
+        )
+    ).scalars().all())
+    if research_ids:
+        await db.execute(
+            delete(ResearchSource).where(ResearchSource.research_run_id.in_(research_ids))
+        )
+        await db.execute(
+            update(ResearchOperation)
+            .where(ResearchOperation.research_run_id.in_(research_ids))
+            .values(research_run_id=None)
+        )
+        await db.execute(delete(ResearchRun).where(ResearchRun.id.in_(research_ids)))
+
+    old_notifications = list((
+        await db.execute(
+            select(ReminderNotification.id).where(
+                ReminderNotification.owner_user_id == current_user.id,
+                ReminderNotification.delivered_at < cutoffs["notifications"],
+                or_(
+                    ReminderNotification.read_at.is_not(None),
+                    ReminderNotification.completed_at.is_not(None),
+                ),
+            )
+        )
+    ).scalars().all())
+    if old_notifications:
+        await db.execute(
+            delete(NotificationDelivery).where(
+                NotificationDelivery.notification_id.in_(old_notifications)
+            )
+        )
+        await db.execute(
+            delete(ReminderNotification).where(
+                ReminderNotification.id.in_(old_notifications)
+            )
+        )
+
+    old_documents = list((
+        await db.execute(
+            select(DocumentRecord).where(
+                DocumentRecord.updated_at < cutoffs["documents"]
+            )
+        )
+    ).scalars().all())
+    managed_root = _document_storage_root()
+    managed_files: set[Path] = set()
+    for document in old_documents:
+        for stored_path in (document.source_path, document.generated_path):
+            if not stored_path:
+                continue
+            try:
+                candidate = Path(stored_path).resolve(strict=True)
+                candidate.relative_to(managed_root)
+            except (OSError, ValueError):
+                continue
+            if candidate.is_file():
+                managed_files.add(candidate)
+    if old_documents:
+        await db.execute(
+            delete(DocumentRecord).where(
+                DocumentRecord.updated_at < cutoffs["documents"]
+            ).execution_options(synchronize_session=False)
+        )
+
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        delete(ResearchCacheEntry).where(
+            ResearchCacheEntry.owner_user_id == current_user.id,
+            ResearchCacheEntry.expires_at <= now,
+        )
+    )
+    from app.memory.models import OAuthState
+    await db.execute(
+        delete(OAuthState).where(
+            OAuthState.owner_user_id == current_user.id,
+            OAuthState.expires_at <= now,
+        )
+    )
+    await audit_tool_execution(
+        db,
+        "data.retention.purge",
+        parameters,
+        "Expired user data deleted; operational records retained",
+        "success",
+    )
+    await db.commit()
+
+    files_deleted = 0
+    files_pending_cleanup = 0
+    for path in managed_files:
+        try:
+            path.unlink()
+            files_deleted += 1
+        except FileNotFoundError:
+            continue
+        except OSError:
+            files_pending_cleanup += 1
+    return {
+        "deleted": True,
+        "records": counts,
+        "managed_files_deleted": files_deleted,
+        "managed_files_pending_cleanup": files_pending_cleanup,
+        "preserved_records": ["audit logs", "payment records", "provider usage"],
     }
 
 
@@ -2191,7 +2702,15 @@ async def create_refund(payload: RefundItemCreate, db: AsyncSession = Depends(ge
 async def list_documents(db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(DocumentRecord).order_by(DocumentRecord.created_at.desc()))
     return [
-        {"id": item.id, "title": item.title, "document_type": item.document_type, "source_path": item.source_path, "summary": item.summary, "status": item.status}
+        {
+            "id": item.id,
+            "title": item.title,
+            "document_type": item.document_type,
+            "summary": item.summary,
+            "status": item.status,
+            "download_url": f"/api/documents/{item.id}/file"
+            if item.generated_path or item.source_path else None,
+        }
         for item in result.scalars().all()
     ]
 

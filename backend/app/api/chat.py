@@ -1,8 +1,11 @@
 """Chat API endpoints with bounded tool execution and streaming support."""
 
+import asyncio
 import json
 import re
 import time
+from contextlib import suppress
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
@@ -11,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.provider import ai_provider
+from app.ai.functions import validate_tool_arguments
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.logging import get_logger
@@ -299,6 +303,7 @@ async def _complete_with_tools(
     messages: list[dict[str, Any]],
     conversation_id: str,
     db: AsyncSession,
+    stream_events: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, str]], bool]:
     """Execute provider-requested tools for a bounded number of rounds."""
     tool_results: list[dict[str, Any]] = []
@@ -362,13 +367,60 @@ async def _complete_with_tools(
                 )
         return result
 
+    async def get_completion() -> dict[str, Any]:
+        if stream_events is None:
+            return await ai_provider.chat_completion(messages)
+        content_parts: list[str] = []
+        final_response: dict[str, Any] | None = None
+        async for event in ai_provider.chat_completion_stream(messages):
+            event_type = event.get("type")
+            if event_type == "content_delta":
+                content = event.get("content")
+                if isinstance(content, str):
+                    content_parts.append(content)
+                    await stream_events(event)
+            elif event_type == "reset":
+                content_parts.clear()
+                await stream_events(event)
+            elif event_type == "provider_switch":
+                if event.get("reset"):
+                    content_parts.clear()
+                await stream_events(event)
+            elif event_type == "error":
+                if content_parts:
+                    content_parts.clear()
+                    await stream_events({"type": "reset"})
+                await stream_events(event)
+                return {
+                    "role": "assistant",
+                    "content": event.get("error", "Gemini could not complete the request."),
+                    "error": event.get("category", "provider_error"),
+                    "finish_reason": "error",
+                }
+            elif event_type == "done":
+                final_response = {
+                    key: value for key, value in event.items() if key != "type"
+                }
+        if final_response is None:
+            return {
+                "role": "assistant",
+                "content": "Gemini ended the response without a completion event.",
+                "error": "malformed_stream",
+                "finish_reason": "error",
+            }
+        final_response["role"] = "assistant"
+        final_response["content"] = "".join(content_parts)
+        return final_response
+
     for round_index in range(MAX_TOOL_ROUNDS):
-        response = await ai_provider.chat_completion(messages)
+        response = await get_completion()
         demo_mode = demo_mode or response.get("demo_mode", False)
         tool_calls = response.get("tool_calls")
         if not tool_calls or demo_mode:
             return response, tool_results, sources, demo_mode
 
+        if stream_events is not None:
+            await stream_events({"type": "reset"})
         assistant_message = _assistant_tool_message(response)
         messages.append(assistant_message)
         await MessageRepository.add_message(
@@ -392,6 +444,8 @@ async def _complete_with_tools(
                     result = {"success": False, "error": "The per-round tool-call limit was reached."}
                 elif not isinstance(name, str):
                     result = {"success": False, "error": "Tool name is missing or invalid."}
+                elif (validation_error := validate_tool_arguments(name, parameters)) is not None:
+                    result = {"success": False, "error": f"Invalid tool arguments: {validation_error}"}
                 elif name in _RESEARCH_TOOLS:
                     parameters = dict(parameters)
                     cache_parameters = {
@@ -628,29 +682,93 @@ async def chat_stream(request: ChatRequest, db: AsyncSession = Depends(get_db)):
 
     async def event_stream():
         yield f"data: {json.dumps({'type': 'start', 'conversation_id': conversation_id})}\n\n"
-        response, tool_results, sources, demo_mode = await _complete_with_tools(
-            messages, conversation_id, db
-        )
+        events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        async def publish(event: dict[str, Any]) -> None:
+            await events.put(event)
+
+        async def complete():
+            try:
+                return await _complete_with_tools(
+                    messages,
+                    conversation_id,
+                    db,
+                    stream_events=publish,
+                )
+            except Exception as error:
+                logger.error("Streaming chat orchestration failed (%s).", type(error).__name__)
+                await publish({
+                    "type": "error",
+                    "error": "JARVIS could not complete this response. Your message is saved; please retry.",
+                })
+                return (
+                    {"role": "assistant", "content": "", "error": "orchestration_error"},
+                    [],
+                    [],
+                    False,
+                )
+            finally:
+                await events.put(None)
+
+        completion_task = asyncio.create_task(complete())
+        content_parts: list[str] = []
+        stream_error = False
+        try:
+            while True:
+                event = await events.get()
+                if event is None:
+                    break
+                event_type = event.get("type")
+                if event_type == "content_delta":
+                    text = event.get("content")
+                    if isinstance(text, str) and text:
+                        content_parts.append(text)
+                        yield f"data: {json.dumps({'type': 'delta', 'content': text})}\n\n"
+                elif event_type == "reset":
+                    content_parts.clear()
+                    yield f"data: {json.dumps({'type': 'reset'})}\n\n"
+                elif event_type == "provider_switch":
+                    if event.get("reset"):
+                        content_parts.clear()
+                    yield f"data: {json.dumps(event)}\n\n"
+                elif event_type == "error":
+                    stream_error = True
+                    yield f"data: {json.dumps({'type': 'error', 'error': event.get('error', 'Gemini request failed.')})}\n\n"
+
+            response, tool_results, sources, demo_mode = await completion_task
+        except asyncio.CancelledError:
+            completion_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await completion_task
+            raise
+
+        if response.get("error") and not stream_error:
+            yield f"data: {json.dumps({'type': 'error', 'error': response.get('content', 'Gemini request failed.')})}\n\n"
+            stream_error = True
         if sources:
             yield f"data: {json.dumps({'type': 'sources', 'sources': sources})}\n\n"
         if demo_mode:
             yield f"data: {json.dumps({'type': 'demo_mode', 'demo_mode': True})}\n\n"
 
-        content_parts = []
+        final_content = "".join(content_parts)
         if response.get("finish_reason") == "tool_limit":
-            content_parts.append(response.get("content", ""))
-            yield f"data: {json.dumps({'type': 'delta', 'content': content_parts[-1]})}\n\n"
-        else:
             final_content = response.get("content", "")
             if final_content:
-                content_parts.append(final_content)
                 yield f"data: {json.dumps({'type': 'delta', 'content': final_content})}\n\n"
+        elif not final_content and response.get("content") and not stream_error:
+            final_content = response["content"]
+            yield f"data: {json.dumps({'type': 'delta', 'content': final_content})}\n\n"
 
-        final_content = "".join(content_parts) or response.get("content", "")
-        if final_content:
+        if final_content and not stream_error:
             await MessageRepository.add_message(db, conversation_id, "assistant", final_content)
             await db.commit()
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        completion = {
+            "type": "done",
+            "provider": response.get("provider"),
+            "model": response.get("model"),
+            "usage": response.get("usage", {}),
+        }
+        yield f"data: {json.dumps(completion)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

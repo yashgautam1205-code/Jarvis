@@ -6,6 +6,12 @@ import AutomationPage from './pages/AutomationPage';
 import MemoryPage from './pages/MemoryPage';
 import SystemMonitorPage from './pages/SystemMonitorPage';
 import SettingsPage from './pages/SettingsPage';
+import TasksPage from './pages/TasksPage';
+import CalendarPage from './pages/CalendarPage';
+import RemindersPage from './pages/RemindersPage';
+import ApprovalsPage from './pages/ApprovalsPage';
+import ToolsPage from './pages/ToolsPage';
+import OperationsPage from './pages/OperationsPage';
 import AuthGate from './components/AuthGate';
 
 export default function App() {
@@ -36,6 +42,13 @@ export default function App() {
         )}
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/tasks" element={<TasksPage />} />
+          <Route path="/calendar" element={<CalendarPage />} />
+          <Route path="/reminders" element={<RemindersPage />} />
+          <Route path="/approvals" element={<ApprovalsPage />} />
+          <Route path="/tools" element={<ToolsPage />} />
+          <Route path="/operations" element={<OperationsPage />} />
+          <Route path="/integrations" element={<SettingsPage />} />
           <Route path="/conversations" element={<ConversationsPage />} />
           <Route path="/automation" element={<AutomationPage />} />
           <Route path="/memory" element={<MemoryPage />} />

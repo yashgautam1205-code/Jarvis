@@ -427,3 +427,92 @@ TOOL_DEFINITIONS: list[dict] = [
         },
     },
 ]
+
+
+def validate_tool_arguments(name: str, arguments: dict) -> str | None:
+    """Validate model-supplied arguments against the registered JSON schema."""
+    definition = next(
+        (
+            item.get("function")
+            for item in TOOL_DEFINITIONS
+            if isinstance(item.get("function"), dict)
+            and item["function"].get("name") == name
+        ),
+        None,
+    )
+    if not isinstance(definition, dict):
+        return "The requested function is not available."
+    schema = definition.get("parameters") or {"type": "object", "properties": {}}
+    return _validate_schema_value(schema, arguments, name)
+
+
+def _validate_schema_value(schema: dict, value, path: str) -> str | None:
+    alternatives = schema.get("oneOf")
+    if isinstance(alternatives, list):
+        valid = [
+            _validate_schema_value(option, value, path)
+            for option in alternatives
+            if isinstance(option, dict)
+        ]
+        if sum(error is None for error in valid) != 1:
+            return f"{path} does not match exactly one allowed schema."
+        return None
+
+    expected = schema.get("type")
+    expected_types = expected if isinstance(expected, list) else [expected]
+    if expected and not any(_matches_json_type(value, kind) for kind in expected_types):
+        return f"{path} has an invalid type."
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{path} is not an allowed value."
+
+    if isinstance(value, dict):
+        for required in schema.get("required", []):
+            if required not in value:
+                return f"{path}.{required} is required."
+        properties = schema.get("properties", {})
+        if schema.get("additionalProperties") is False:
+            extra = set(value) - set(properties)
+            if extra:
+                return f"{path} contains an unsupported field."
+        for key, child_value in value.items():
+            child_schema = properties.get(key)
+            if isinstance(child_schema, dict):
+                error = _validate_schema_value(child_schema, child_value, f"{path}.{key}")
+                if error:
+                    return error
+    elif isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            return f"{path} has too few items."
+        if len(value) > schema.get("maxItems", float("inf")):
+            return f"{path} has too many items."
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for index, item in enumerate(value):
+                error = _validate_schema_value(item_schema, item, f"{path}[{index}]")
+                if error:
+                    return error
+    elif isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            return f"{path} is too short."
+        if len(value) > schema.get("maxLength", float("inf")):
+            return f"{path} is too long."
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value < schema.get("minimum", float("-inf")):
+            return f"{path} is below the allowed minimum."
+        if value > schema.get("maximum", float("inf")):
+            return f"{path} is above the allowed maximum."
+    return None
+
+
+def _matches_json_type(value, expected: str | None) -> bool:
+    if expected is None:
+        return True
+    return {
+        "object": isinstance(value, dict),
+        "array": isinstance(value, list),
+        "string": isinstance(value, str),
+        "integer": isinstance(value, int) and not isinstance(value, bool),
+        "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+        "boolean": isinstance(value, bool),
+        "null": value is None,
+    }.get(expected, False)

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Bell, CalendarClock, Clock3 } from 'lucide-react';
 import API_BASE from '../services/apiBase';
+import PanelDialog from './PanelDialog';
 
 type Channel = 'in_app' | 'desktop' | 'email';
 
@@ -50,12 +52,20 @@ interface Preferences {
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-export default function ReminderNotificationCenter() {
+interface Props {
+  compact?: boolean;
+}
+
+export default function ReminderNotificationCenter({ compact = false }: Props) {
   const [notifications, setNotifications] = useState<ReminderNotification[]>([]);
   const [upcoming, setUpcoming] = useState<UpcomingReminder[]>([]);
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [trayEnabled, setTrayEnabled] = useState(false);
   const [error, setError] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const [unreadCount, setUnreadCount] = useState<number | null>(null);
+  const [unreadCountCapped, setUnreadCountCapped] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [desktopPermission, setDesktopPermission] = useState(
     typeof window !== 'undefined' && 'Notification' in window
       ? window.Notification.permission
@@ -65,25 +75,39 @@ export default function ReminderNotificationCenter() {
 
   const loadNotifications = useCallback(async () => {
     try {
-      const [notificationResponse, reminderResponse, preferenceResponse] = await Promise.all([
+      const [notificationResponse, reminderResponse, preferenceResponse, unreadResponse] = await Promise.all([
         fetch(`${API_BASE}/notifications?limit=50`),
         fetch(`${API_BASE}/reminders`),
         fetch(`${API_BASE}/notification-preferences`),
+        fetch(`${API_BASE}/notifications?unread_only=true&limit=100`),
       ]);
-      if (!notificationResponse.ok || !reminderResponse.ok || !preferenceResponse.ok) {
+      if (
+        !notificationResponse.ok
+        || !reminderResponse.ok
+        || !preferenceResponse.ok
+        || !unreadResponse.ok
+      ) {
         throw new Error('Reminder information could not be loaded.');
       }
-      const [notificationData, reminderData, preferenceData] = await Promise.all([
+      const [notificationData, reminderData, preferenceData, unreadData] = await Promise.all([
         notificationResponse.json() as Promise<ReminderNotification[]>,
         reminderResponse.json() as Promise<UpcomingReminder[]>,
         preferenceResponse.json() as Promise<Preferences>,
+        unreadResponse.json() as Promise<ReminderNotification[]>,
       ]);
-      if (!Array.isArray(notificationData) || !Array.isArray(reminderData)) {
+      if (
+        !Array.isArray(notificationData)
+        || !Array.isArray(reminderData)
+        || !Array.isArray(unreadData)
+      ) {
         throw new Error('Reminder information returned an invalid response.');
       }
       setNotifications(notificationData);
       setUpcoming(reminderData.filter(item => ['scheduled', 'due'].includes(item.status)));
       setPreferences(preferenceData);
+      setUnreadCount(unreadData.length);
+      setUnreadCountCapped(unreadData.length === 100);
+      setHasLoaded(true);
       setError('');
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Reminder information could not be loaded.');
@@ -243,12 +267,21 @@ export default function ReminderNotificationCenter() {
     });
   };
 
-  const unreadCount = notifications.filter(item => item.status === 'unread').length;
+  const sortedUpcoming = [...upcoming].sort(
+    (left, right) => Date.parse(left.remind_at) - Date.parse(right.remind_at),
+  );
+  const now = Date.now();
+  const overdueReminders = sortedUpcoming.filter(
+    item => item.status === 'due' || Date.parse(item.remind_at) <= now,
+  );
+  const futureReminders = sortedUpcoming.filter(
+    item => item.status !== 'due' && Date.parse(item.remind_at) > now,
+  );
   const channelEnabled = (channel: Channel) => Boolean(
     preferences?.enabled_channels.includes(channel),
   );
 
-  return (
+  const fullCenter = (
     <section className="glass-panel p-3" aria-label="Reminder notifications">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div>
@@ -272,9 +305,9 @@ export default function ReminderNotificationCenter() {
 
       <details open className="mb-2">
         <summary className="cursor-pointer text-xs text-jarvis-cyan">Upcoming reminders</summary>
-        <div className="mt-2 max-h-32 space-y-1 overflow-y-auto">
-          {upcoming.length === 0 && <p className="text-[11px] text-jarvis-muted">No upcoming reminders.</p>}
-          {upcoming.map(item => (
+        <div className="mt-2 space-y-1">
+          {sortedUpcoming.length === 0 && <p className="text-[11px] text-jarvis-muted">No upcoming reminders.</p>}
+          {sortedUpcoming.map(item => (
             <div key={item.id} className="rounded border border-white/10 p-2 text-[11px]">
               <p className="truncate text-jarvis-text">{item.title}</p>
               <p className="text-jarvis-muted">
@@ -401,7 +434,7 @@ export default function ReminderNotificationCenter() {
 
       <details open>
         <summary className="cursor-pointer text-xs text-jarvis-cyan">Notification history</summary>
-        <div className="mt-2 max-h-48 space-y-2 overflow-y-auto">
+        <div className="mt-2 space-y-2">
           {notifications.length === 0 && (
             <p className="text-[11px] text-jarvis-muted">No notification history yet.</p>
           )}
@@ -472,5 +505,136 @@ export default function ReminderNotificationCenter() {
         </div>
       </details>
     </section>
+  );
+
+  if (!compact) return fullCenter;
+
+  return (
+    <>
+      <section aria-label="Reminders" className="glass-panel p-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Bell size={15} className="text-jarvis-cyan" />
+            <h2 className="text-xs font-mono tracking-wider text-jarvis-muted">REMINDERS</h2>
+          </div>
+          {desktopPermission === 'default' && channelEnabled('desktop') && (
+            <button
+              type="button"
+              onClick={() => void enableDesktopAlerts()}
+              className="text-[10px] text-jarvis-cyan transition-colors hover:text-jarvis-text"
+            >
+              Enable alerts
+            </button>
+          )}
+          {desktopPermission === 'denied' && (
+            <span className="text-[10px] text-jarvis-muted">Alerts blocked</span>
+          )}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+          <span className="rounded-full border border-jarvis-cyan/20 bg-jarvis-cyan/[0.05] px-2 py-0.5 text-jarvis-text">
+            <span className="font-semibold tabular-nums">
+              {unreadCount === null ? '—' : `${unreadCount}${unreadCountCapped ? '+' : ''}`}
+            </span> unread
+          </span>
+          <span className="rounded-full border border-jarvis-border bg-white/[0.02] px-2 py-0.5 text-jarvis-muted">
+            <span className="font-semibold tabular-nums text-jarvis-text">
+              {hasLoaded ? futureReminders.length : '—'}
+            </span> upcoming
+          </span>
+          {overdueReminders.length > 0 && (
+            <span className="rounded-full border border-jarvis-warning/20 bg-jarvis-warning/[0.06] px-2 py-0.5 text-jarvis-warning">
+              <span className="font-semibold tabular-nums">{overdueReminders.length}</span> overdue
+            </span>
+          )}
+        </div>
+        {error && <p role="alert" className="mt-2 text-[11px] text-jarvis-error">{error}</p>}
+        <div className="mt-2 space-y-1.5">
+          {hasLoaded && overdueReminders.slice(0, 1).map(item => (
+            <ReminderPreview
+              key={item.id}
+              item={item}
+              timezone={preferences?.timezone || 'UTC'}
+              overdue
+            />
+          ))}
+          {!hasLoaded && !error && (
+            <p role="status" className="py-1 text-xs text-jarvis-muted">Loading reminders…</p>
+          )}
+          {error && !hasLoaded && (
+            <p className="py-1 text-xs text-jarvis-muted">Reminder data is unavailable.</p>
+          )}
+          {hasLoaded && futureReminders.length === 0 && overdueReminders.length === 0 && (
+            <p className="flex items-center gap-2 py-1 text-xs text-jarvis-muted">
+              <CalendarClock size={14} />
+              No upcoming reminders
+            </p>
+          )}
+          {hasLoaded && futureReminders.slice(0, 2).map(item => (
+            <ReminderPreview
+              key={item.id}
+              item={item}
+              timezone={preferences?.timezone || 'UTC'}
+              overdue={false}
+            />
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="mt-2 flex w-full items-center justify-between border-t border-jarvis-border pt-2 text-xs text-jarvis-cyan transition-colors hover:text-jarvis-text"
+        >
+          View all reminders
+          <span aria-hidden="true">→</span>
+        </button>
+      </section>
+      {showAll && (
+        <PanelDialog title="Reminder center" onClose={() => setShowAll(false)}>
+          {fullCenter}
+        </PanelDialog>
+      )}
+    </>
+  );
+}
+
+function ReminderPreview({
+  item,
+  timezone,
+  overdue,
+}: {
+  item: UpcomingReminder;
+  timezone: string;
+  overdue: boolean;
+}) {
+  const remindAt = new Date(item.remind_at);
+  const formattedDate = Number.isNaN(remindAt.getTime())
+    ? 'Time unavailable'
+    : remindAt.toLocaleString(undefined, {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: timezone,
+    });
+
+  return (
+    <div className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${
+      overdue
+        ? 'border-jarvis-warning/25 bg-jarvis-warning/[0.05]'
+        : 'border-jarvis-border/70 bg-white/[0.02]'
+    }`}>
+      <div className="flex min-w-0 items-center gap-2">
+        <Clock3 size={12} className={overdue ? 'shrink-0 text-jarvis-warning' : 'shrink-0 text-jarvis-cyan/70'} />
+        <p title={item.title} className="truncate text-[11px] text-jarvis-text">{item.title}</p>
+      </div>
+      {overdue && (
+        <span className="shrink-0 rounded-full bg-jarvis-warning/10 px-1.5 py-0.5 text-[9px] font-medium text-jarvis-warning">
+          Overdue
+        </span>
+      )}
+      {!overdue && (
+        <time className="shrink-0 text-[9px] text-jarvis-muted">
+          {formattedDate}
+        </time>
+      )}
+    </div>
   );
 }

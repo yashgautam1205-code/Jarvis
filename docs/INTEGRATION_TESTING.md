@@ -2,6 +2,22 @@
 
 Local tests use mocked HTTP responses where provider credentials are unavailable. A mocked response validates request/response handling only; it is not evidence that Google, Stripe, a booking provider, or a filing service was tested.
 
+## Google Gemini
+
+Gemini is the only AI provider used by chat. Configure `GEMINI_API_KEY` in a
+backend-loaded environment file, keep it out of frontend settings and source
+control, and restart the backend after changes. `GEMINI_ENABLED` defaults to
+`true`; the default primary and fallback models are `gemini-3.5-flash-lite` and
+`gemini-3.8-flash`. Legacy Ollama/OpenAI configuration is retained but is not
+used for chat routing.
+
+The authenticated **Settings → Test connection** action makes one minimal
+Gemini request; use it only when you explicitly want to verify live access.
+Ordinary tests mock the Google SDK and the test harness blocks non-local
+network access. Gemini connection status and usage counters are process-local
+diagnostics, not persisted billing records or a credit balance. The current
+implementation has not been verified against a real Gemini account.
+
 ## Google OAuth and Workspace
 
 1. In Google Cloud Console, create a development project, enable the Gmail API and Google Calendar API, configure the OAuth consent screen, and add the dedicated development account as a test user. Create an OAuth client that supports the local redirect flow.
@@ -20,7 +36,40 @@ Local tests use mocked HTTP responses where provider credentials are unavailable
 
 An approval ID is single-use and bound to the exact action and parameters. If a request changes after approval, create and approve a new request. An HTTP success response alone is not evidence of an external mutation: retrieve the message/event from Google and verify the returned provider ID.
 
-`backend/tests/integration/test_google_oauth.py` uses mocked Google endpoints. It verifies callback state, encrypted token storage, requested scopes, refresh/rotation, revoked-token diagnostics, and revocation retry; it does not authorize a real account. Keep the local Fernet key stable while encrypted credentials exist. Changing it makes previously saved credentials unreadable and requires reconnecting Google.
+`backend/tests/integration/test_google_oauth.py` uses mocked Google endpoints. It verifies callback state, encrypted token storage, requested scopes, refresh/rotation, revoked-token diagnostics, and revocation retry; it does not authorize a real account. OAuth state is stored as a hash in SQLite, expires after ten minutes, is single-use, and is bound to the initiating local user. A callback after a backend restart uses the persisted state. Keep the local Fernet key stable while encrypted credentials exist. Changing it makes previously saved credentials unreadable and requires reconnecting Google.
+
+## Olostep test safety
+
+Ordinary tests use `pytest-httpx` mocks for every Olostep request. Missing-key
+tests explicitly clear the test settings and assert that no request is sent.
+The test suite blocks non-local socket connections, so accidental live
+provider access fails before connecting. The separate smoke test is skipped
+unless `JARVIS_RUN_OLOSTEP_INTEGRATION=1` is set; it also requires a configured
+backend key and `OLOSTEP_ENABLED=true`. Do not set that variable for ordinary
+test runs. No Olostep integration test is evidence of real-provider success
+unless it was explicitly opted into and a real response was recorded.
+
+## PDF handling and data retention
+
+`POST /api/documents/extract` accepts a bounded PDF upload, stores the original
+under the backend's managed document directory, extracts selectable text and
+AcroForm fields, and returns deterministic exact-label mapping suggestions for
+user confirmation. Scanned PDFs are identified as lacking selectable text;
+local OCR is not installed or claimed. `POST /api/documents/{id}/fill` rejects
+unknown/unsupported fields and missing required values, requires the existing
+Level 5 approval, creates a separate output without overwriting the original,
+and reopens the result to verify submitted field values. Review/download the
+result at the returned `download_url`. External filing remains blocked because
+no authenticated filing provider is configured.
+
+`GET /api/data-retention/policy` describes current retention and preserved
+records. `POST /api/data-retention/preview` is read-only. Purging eligible
+conversations (365 days), completed research runs (90 days), read/completed
+notifications (90 days), and documents (365 days) requires a Level 5 approval
+bound to the exact counts and cutoffs. There is no automatic deletion.
+Provider-usage records, payment records, audit logs, and workflow recovery
+history are retained. User-managed memory and individual conversations also
+have authenticated deletion endpoints.
 
 ## Stripe test mode
 
@@ -83,6 +132,11 @@ From `backend`:
 
 `.\.venv\Scripts\python.exe -m pytest -q`
 
+Routine backend tests include mocked Google/Olostep calls and a non-local
+network guard. Do not set `JARVIS_RUN_OLOSTEP_INTEGRATION=1` or
+`JARVIS_RUN_STRIPE_INTEGRATION=1` for this command. The real-provider suites
+are opt-in and are excluded from remediation validation.
+
 From `frontend`:
 
 `npm run build`
@@ -102,6 +156,7 @@ The backend tests use mocked Google APIs for OAuth callback/token refresh and Gm
 ## Current verification boundary
 
 - Final Phase Next+1 validation (2026-12-06): backend 182 passed/3 skipped; native Electron E2E passed with backend health, renderer/auth readiness, IPC and workflow checks, restart/recovery, private-network denial, and process-tree shutdown. Frontend production build and NSIS package passed. An isolated NSIS install, two launches with persisted data, and uninstall passed on the current Windows host; this was not a clean VM and Python/backend dependencies were supplied from the repository venv.
+- Premium dashboard validation (2026-12-07): full backend suite 264 passed/4 skipped; native Electron E2E passed after running Electron outside the restricted process sandbox (the sandboxed Chromium renderer exited with code 49/`0xC0000135`). The passing journey includes dashboard tabs/navigation, chat composition, 1280×720 overflow, approval/PDF/payment UI, IPC, backend/Electron restart, and process cleanup. Frontend production build and a new NSIS artifact passed. The latest installer was not installed in a clean Windows VM; no Stripe, Google, Gmail, Calendar, or Olostep provider call was made.
 - Provider verification remains blocked: no Stripe test key/webhook secret or Google client ID, client secret, and token encryption key were configured. No provider interaction is claimed.
 
 - Google OAuth callback, refresh-token expiry handling, encrypted credential persistence, and one-use OAuth state are locally tested against mocked endpoints; live account consent and provider requests were not verified.

@@ -678,6 +678,11 @@ export function useChat() {
               mediaPayload = parsed.media;
             } else if (parsed.type === 'media_control') {
               mediaControlResult = parsed.result;
+            } else if (parsed.type === 'reset' || (parsed.type === 'provider_switch' && parsed.reset)) {
+              fullContent = '';
+              setMessages(prev => prev.map(m =>
+                m.id === assistantId ? { ...m, content: '', isStreaming: true } : m
+              ));
             } else if (parsed.type === 'delta' && parsed.content) {
               fullContent += parsed.content;
               setMessages(prev => prev.map(m =>
@@ -726,7 +731,9 @@ export function useChat() {
             : m
         ));
       } else {
-        const errText = 'Connection fault. Please verify the backend is running.';
+        const errText = error instanceof Error && error.message
+          ? error.message
+          : 'Connection fault. Please verify the backend is running.';
         setMessages(prev => prev.map(m =>
           m.id === assistantId
             ? { ...m, isStreaming: false, content: errText, error: true }

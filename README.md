@@ -12,13 +12,13 @@ A futuristic personal AI desktop assistant inspired by J.A.R.V.I.S. from Marvel'
 ## Features
 
 ### 🤖 AI Conversations
-- Local Ollama is the default; ordinary use needs no API key or developer account
-- Optional hosted OpenAI is disabled unless selected and configured
-- Streaming responses with real-time display
+- Google Gemini is the only AI provider used for chat; configure a backend-only API key
+- Primary `gemini-3.5-flash-lite` model with `gemini-3.8-flash` fallback
+- Streaming responses and bounded function calling through the existing tool registry
 - Conversation context and history
-- Ollama installation/model readiness guidance and in-app model download progress
 - Bounded tool-calling loop with safe confirmation checks
-- Clear local setup instructions when Ollama or the selected model is unavailable
+- Clear setup guidance when Gemini is disabled or its key is missing
+- Legacy Ollama and OpenAI settings are retained for compatibility but are not used for chat
 
 ### 🔎 Live Web Search
 - Keyless HTML search using a configurable search-engine URL, with bounded extraction from accessible pages
@@ -112,7 +112,7 @@ A futuristic personal AI desktop assistant inspired by J.A.R.V.I.S. from Marvel'
 | **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Framer Motion, Lucide React |
 | **Desktop** | Electron (context isolation, secure preload) |
 | **Backend** | Python, FastAPI, Pydantic, SQLAlchemy, SQLite |
-| **AI** | Ollama local inference by default; optional OpenAI, function calling |
+| **AI** | Google Gemini (`gemini-3.5-flash-lite`, `gemini-3.8-flash` fallback), streaming and function calling |
 | **Voice** | Web Audio API, faster-whisper (STT), piper (TTS) |
 | **Monitoring** | psutil |
 | **Automation** | subprocess, pathlib, validated allowlists |
@@ -161,10 +161,12 @@ cd ..
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-No API keys or developer registrations are needed for the default local AI,
-browser search, or YouTube music path. Install and start Ollama; then use
-**Settings → Download** to download the configured model. Optional hosted OpenAI
-requires a backend `OPENAI_API_KEY` and selecting OpenAI in Settings.
+Set `GEMINI_API_KEY` in the backend environment file to enable AI conversations.
+The key is never sent to the frontend. The primary/fallback model IDs and
+timeouts are configurable there as well. Existing Ollama and OpenAI environment
+settings are retained for compatibility but do not select or receive chat
+requests. Keyless browser search and YouTube music remain available without a
+Gemini key.
 
 ---
 
@@ -296,8 +298,11 @@ rate as a forecast, not a guaranteed charge.
 Successful provider results may be cached for the configured TTL. Cache entries
 are owner-scoped, expire automatically on lookup, and do not cache asynchronous
 crawl jobs. To opt into the separate live search smoke test, configure the
-backend key and set `OLOSTEP_REAL_PROVIDER_SMOKE=1` before running
-`pytest tests/test_olostep_live_smoke.py`; this makes a real provider request.
+backend key, keep Olostep enabled, and set
+`JARVIS_RUN_OLOSTEP_INTEGRATION=1` before running
+`pytest tests/test_olostep_live_smoke.py`; this makes one real provider request.
+Ordinary tests mock Olostep HTTP and block non-local socket connections. Never
+set the opt-in variable during routine test runs.
 
 ---
 
@@ -305,11 +310,17 @@ backend key and set `OLOSTEP_REAL_PROVIDER_SMOKE=1` before running
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `AI_PROVIDER` | Provider selection (`ollama` by default; `openai` is optional) | `ollama` |
-| `OLLAMA_BASE_URL` | Ollama OpenAI-compatible API URL | `http://localhost:11434/v1` |
-| `OLLAMA_MODEL` | Local Ollama model | `qwen3:8b` |
-| `OPENAI_API_KEY` | Optional backend-only credential; used only with OpenAI selected | (unset) |
-| `OPENAI_MODEL` | Optional hosted model | `gpt-4o-mini` |
+| `GEMINI_ENABLED` | Enable the Gemini chat provider | `true` |
+| `GEMINI_API_KEY` | Backend-only Google AI API credential | (unset) |
+| `GEMINI_PRIMARY_MODEL` | Primary Gemini model | `gemini-3.5-flash-lite` |
+| `GEMINI_FALLBACK_MODEL` | Fallback Gemini model | `gemini-3.8-flash` |
+| `GEMINI_REQUEST_TIMEOUT` | Per-request timeout in seconds | `60` |
+| `GEMINI_MAX_RETRIES` | Bounded retries for retryable failures | `2` |
+| `GEMINI_STREAMING_ENABLED` | Stream Gemini responses to chat | `true` |
+| `OLLAMA_BASE_URL` | Legacy Ollama URL; not used for chat routing | `http://localhost:11434/v1` |
+| `OLLAMA_MODEL` | Legacy Ollama model setting; not used for chat routing | `qwen3:8b` |
+| `OPENAI_API_KEY` | Legacy backend setting; not used for chat routing | (unset) |
+| `OPENAI_MODEL` | Legacy model setting; not used for chat routing | `gpt-4o-mini` |
 | `BACKEND_HOST` | Backend bind address | `127.0.0.1` |
 | `BACKEND_PORT` | Backend port | `8000` |
 | `BACKEND_SECRET_KEY` | Secret key for sessions | (change this) |
@@ -345,6 +356,10 @@ backend key and set `OLOSTEP_REAL_PROVIDER_SMOKE=1` before running
 Set-Location C:\Jarvis\backend
 .\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
+
+The Olostep provider smoke test is skipped unless its explicit integration
+opt-in is set. Routine tests use mocked provider responses and a test-level
+network guard; do not run provider integration tests for ordinary validation.
 
 ### Frontend Type Check and Production Build
 ```powershell
@@ -436,14 +451,14 @@ provider verification.
 
 ---
 
-## Local AI Setup
+## Gemini AI Setup
 
-Ollama is the default provider and does not require an API key. If it is missing,
-Settings links to the Ollama installer. If its service is running but the model
-is missing, download that model from Settings; the backend streams download
-progress from the local Ollama service. Chat explains whether installation,
-service startup, or model download is still needed. OpenAI is optional and only
-used after explicit selection and backend configuration.
+Gemini is the only provider used for chat. Add `GEMINI_API_KEY` to a backend
+environment file and restart JARVIS; Settings reports whether a key is
+configured without returning its value. Use **Settings → Test connection** only
+when you explicitly want to make a live provider request. Legacy Ollama and
+OpenAI configuration remains available for compatibility but is not used by
+chat.
 
 ---
 

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.memory.models import ResearchCacheEntry, ResearchOperation, ResearchRun, ResearchSource
+from app.research.contradictions import analyze_source_claims, normalize_source_url
 from app.research.source_evaluator import source_metadata
 from app.security.validator import validate_url
 
@@ -157,6 +158,8 @@ async def record_tool_research(
     await db.flush()
 
     source_rows = result.get("sources")
+    analysis_sources = []
+    persisted_sources = []
     if isinstance(source_rows, list):
         excerpts_by_url = _excerpts_by_url(result)
         seen_urls: set[str] = set()
@@ -168,24 +171,47 @@ async def record_tool_research(
                 not isinstance(url, str)
                 or len(url) > 4000
                 or not validate_url(url)[0]
-                or url in seen_urls
+                or normalize_source_url(url) in seen_urls
             ):
                 continue
-            seen_urls.add(url)
+            seen_urls.add(normalize_source_url(url))
             title = source.get("title")
             published = source.get("date")
             metadata = source_metadata(url, published if isinstance(published, str) else None)
-            db.add(ResearchSource(
+            excerpt = excerpts_by_url.get(url)
+            source_record = ResearchSource(
                 research_run_id=run.id,
                 owner_user_id=owner_user_id,
                 title=title[:1000] if isinstance(title, str) else None,
                 url=url,
                 source_type=source.get("source_type") or metadata["source_type"],
-                content_excerpt=excerpts_by_url.get(url),
+                content_excerpt=excerpt,
+                publication_date=published[:100] if isinstance(published, str) else None,
                 retrieved_at=datetime.now(timezone.utc),
                 freshness=source.get("freshness") or metadata["freshness"],
                 is_conflicting=source.get("is_conflicting") is True,
-            ))
+            )
+            db.add(source_record)
+            persisted_sources.append(source_record)
+            analysis_sources.append({
+                "url": url,
+                "content_excerpt": excerpt,
+                "publication_date": source_record.publication_date,
+                "retrieved_at": source_record.retrieved_at.isoformat(),
+            })
+
+    contradiction_analysis = analyze_source_claims(analysis_sources)
+    run.report = json.dumps(contradiction_analysis, ensure_ascii=False, separators=(",", ":"))
+    result["contradiction_analysis"] = contradiction_analysis
+    contradictory_urls = {
+        url
+        for claim in contradiction_analysis["contradictions"]
+        for value in claim["values"]
+        for url in value["source_urls"]
+    }
+    for source_record in persisted_sources:
+        if source_record.url in contradictory_urls:
+            source_record.is_conflicting = True
 
     if is_olostep_call and not cache_hit:
         operation = _TOOL_OPERATIONS.get(tool_name, "search")

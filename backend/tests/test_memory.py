@@ -4,7 +4,9 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from app.core.database import async_session_factory, init_db
+from app.memory.models import Conversation, Memory, Message, ResearchRun
 from app.memory.repository import (
     ConversationRepository,
     MessageRepository,
@@ -35,6 +37,38 @@ async def test_add_message():
         assert msg.role == "user"
         assert msg.content == "Hello"
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_removes_associated_messages():
+    async with async_session_factory() as db:
+        conversation = await ConversationRepository.create_conversation(db, "Delete test")
+        message = await MessageRepository.add_message(
+            db, conversation.id, "user", "Private content"
+        )
+        research = ResearchRun(
+            owner_user_id="local-user",
+            conversation_id=conversation.id,
+            request="Research linked to conversation",
+        )
+        db.add(research)
+        await db.flush()
+        conversation_id = conversation.id
+        message_id = message.id
+        research_id = research.id
+        await db.commit()
+
+    async with async_session_factory() as db:
+        assert await ConversationRepository.delete_conversation(db, conversation_id)
+        await db.commit()
+        assert await db.get(Conversation, conversation_id) is None
+        assert await db.get(Message, message_id) is None
+        linked_research = await db.get(ResearchRun, research_id)
+        assert linked_research.conversation_id is None
+        orphaned = await db.execute(
+            select(Message).where(Message.conversation_id == conversation_id)
+        )
+        assert orphaned.scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -123,3 +157,5 @@ async def test_memory_api_requires_consent_rejects_credentials_and_updates(clien
 
     deleted = await client.delete(f"/api/memories/{memory_id}")
     assert deleted.json()["deleted"] is True
+    async with async_session_factory() as db:
+        assert await db.get(Memory, memory_id) is None

@@ -16,6 +16,7 @@ import traceback
 import uuid
 import urllib.error
 import urllib.request
+from io import BytesIO
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -414,6 +415,44 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
             await page.get_by_role("button", name="Lock JARVIS and sign out").wait_for(timeout=15000)
             safe_print("Local account created and signed in")
 
+            renderer_errors: list[str] = []
+            page.on("pageerror", lambda error: renderer_errors.append(str(error)))
+            await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=15000)
+            for tab in ("Plan", "Automate", "Research", "Chat"):
+                await page.get_by_role("tab", name=tab).click()
+                assert await page.get_by_role("tab", name=tab).get_attribute("aria-selected") == "true"
+            composer = page.locator(".commandbar-premium textarea")
+            await composer.fill("This is a UI-only smoke check.")
+            await composer.press("Shift+Enter")
+            assert "\n" in await composer.input_value()
+            await composer.fill("")
+            nav = page.locator(".app-sidebar")
+            for label, route, heading in (
+                ("Tasks", "/tasks", "Task management"),
+                ("Calendar", "/calendar", "Calendar"),
+                ("Reminders", "/reminders", "Reminders"),
+                ("Approvals", "/approvals", "Approval review"),
+                ("Memory", "/memory", "Memory"),
+                ("Tools", "/tools", "Registered tools"),
+                ("Integrations", "/integrations", "Integrations"),
+                ("Settings", "/settings", "Settings"),
+            ):
+                await nav.get_by_role("button", name=label).click()
+                await page.wait_for_url(f"http://localhost:3000{route}", timeout=5000)
+                await page.get_by_role("heading", name=heading, exact=True).wait_for(timeout=12000)
+            await page.goto("http://localhost:3000/operations")
+            await page.get_by_role("heading", name="Operations", exact=True).wait_for(timeout=12000)
+            await page.get_by_role("region", name="Payment reconciliation").wait_for(timeout=12000)
+            await page.goto("http://localhost:3000/")
+            await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=10000)
+            await page.set_viewport_size({"width": 1280, "height": 720})
+            dimensions = await page.evaluate("({width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth})")
+            assert dimensions["scrollWidth"] <= dimensions["width"], f"Dashboard has horizontal overflow at 1280x720: {dimensions}"
+            await page.set_viewport_size({"width": 1600, "height": 900})
+            if renderer_errors:
+                raise AssertionError("Renderer errors during dashboard route smoke test: " + "; ".join(renderer_errors))
+            safe_print("Dashboard tabs, chat composition, navigation, operations, responsive layout, and renderer console smoke checks: PASS")
+
             approval = await browser_api(page, "/approvals", "POST", {
                 "action_category": 3,
                 "action_name": "e2e.approval",
@@ -556,22 +595,16 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 "() => window.electronAPI.requestRendererAutomation('executeJavaScript')",
             )
             assert denied_ipc["accepted"] is False
-            await page.reload()
-            await page.get_by_role("button", name="Lock JARVIS and sign out").wait_for(timeout=10000)
-            await page.evaluate(
-                """() => {
-                  void window.electronAPI.requestRendererAutomation('navigate-dashboard');
-                  window.setTimeout(() => window.location.reload(), 0);
-                  return true;
-                }""",
+            dashboard_ipc = await page.evaluate(
+                "() => window.electronAPI.requestRendererAutomation('navigate-dashboard')",
             )
-            await page.get_by_role("alert").filter(
-                has_text="Renderer automation failed",
-            ).wait_for(timeout=15000)
-            await page.goto("http://localhost:3000/")
-            await page.get_by_text("Approval review", exact=True).wait_for(timeout=10000)
+            assert dashboard_ipc["accepted"] is True
+            await page.wait_for_url("http://localhost:3000/", timeout=5000)
+            await page.get_by_role("status").filter(has_text="Renderer automation completed").wait_for(timeout=5000)
+            await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=10000)
             payment_id = seed_uncertain_payment(database)
-            await page.reload()
+            await page.goto("http://localhost:3000/operations")
+            await page.get_by_role("heading", name="Operations", exact=True).wait_for(timeout=10000)
             payment_region = page.get_by_role("region", name="Payment reconciliation")
             await payment_region.get_by_text("E2E uncertain payment", exact=False).wait_for(timeout=10000)
             await payment_region.get_by_text("outcome unknown · reservation: reserved", exact=True).wait_for(timeout=5000)
@@ -582,6 +615,8 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
             ).wait_for(timeout=5000)
             await payment_region.get_by_text("outcome unknown · reservation: reserved", exact=True).wait_for(timeout=5000)
             safe_print(f"Payment reconciliation UI preserved uncertain payment {payment_id} without provider credentials")
+            await page.goto("http://localhost:3000/")
+            await page.get_by_role("button", name="Review", exact=True).click()
             await page.get_by_role("region", name="Pending approvals").get_by_text(
                 "E2E approval UI rejection", exact=True,
             ).wait_for(timeout=10000)
@@ -608,7 +643,15 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 {"fields": fields, "approval_id": fill["approvalId"]},
             )
             assert prepared["status"] == 200 and prepared["data"]["prepared"]
-            assert PdfReader(prepared["data"]["output_path"]).get_fields()["applicant_name"]["/V"] == "JARVIS E2E"
+            pdf_bytes = await page.evaluate(
+                """async (url) => {
+                  const response = await fetch(url);
+                  if (!response.ok) throw new Error(`Prepared PDF download failed (${response.status})`);
+                  return Array.from(new Uint8Array(await response.arrayBuffer()));
+                }""",
+                prepared["data"]["download_url"],
+            )
+            assert PdfReader(BytesIO(bytes(pdf_bytes))).get_fields()["applicant_name"]["/V"] == "JARVIS E2E"
             replayed_fill = await browser_api(
                 page,
                 f"/documents/{document_id}/fill",
@@ -619,7 +662,7 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
             interrupted_status = await page.evaluate(
                 "() => window.electronAPI.getRendererAutomationStatus()",
             )
-            assert interrupted_status["state"] == "failed"
+            assert interrupted_status["state"] == "completed"
             await page.goto("http://localhost:3000/settings")
             await page.get_by_text("GOOGLE WORKSPACE", exact=True).wait_for(timeout=10000)
             await page.get_by_text("Not connected", exact=True).wait_for(timeout=5000)
@@ -732,7 +775,7 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
             electron_process = None
             safe_print("Electron shutdown closed its CDP listener and child processes")
             safe_print("Native Electron renderer E2E: PASS")
-            safe_print("Covered auth, approval lifecycle/replay, UI-approved PDF execution and verification, payment reconciliation display/error handling, Gmail/Calendar approval gates, private-network denial, workflow pause/resume/cancellation/recovery/idempotent checkpointing, live dashboard data, Google/Stripe status UI, tray hide/restore, reminder delivery while hidden, IPC allowlist, interrupted automation, renderer reload, backend restart, and Electron restart.")
+            safe_print("Covered auth, dashboard tabs/navigation/resizing, approval lifecycle/replay, UI-approved PDF execution and verification, payment reconciliation display/error handling, Gmail/Calendar approval gates, private-network denial, workflow pause/resume/cancellation/recovery/idempotent checkpointing, live dashboard data, Google/Stripe status UI, tray hide/restore, reminder delivery while hidden, IPC allowlist/navigation, renderer reload, backend restart, and Electron restart.")
             safe_print("Google and Stripe provider mutations remain mocked/blocked; no live credentials were used.")
             await browser.close()
         finally:

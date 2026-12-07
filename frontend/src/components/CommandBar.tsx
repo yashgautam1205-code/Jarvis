@@ -10,6 +10,7 @@ interface Props {
   onTranscript: (text: string) => void;
   setAiState: (state: AIState) => void;
   aiState: AIState;
+  initialPrompt?: string;
 }
 
 export default function CommandBar({
@@ -18,6 +19,7 @@ export default function CommandBar({
   onTranscript,
   setAiState,
   aiState,
+  initialPrompt,
 }: Props) {
   const [input, setInput] = useState('');
   const {
@@ -47,6 +49,10 @@ export default function CommandBar({
     }
   }, [transcript, isListening]);
 
+  useEffect(() => {
+    if (initialPrompt) setInput(initialPrompt);
+  }, [initialPrompt]);
+
   const handleSend = () => {
     if (!input.trim() || isProcessing) return;
     onSend(input.trim());
@@ -61,7 +67,7 @@ export default function CommandBar({
   };
 
   return (
-    <div className="px-4 py-3 border-t border-jarvis-border bg-jarvis-bg/80 backdrop-blur-xl">
+    <div className="commandbar-premium px-4 py-3 border-t border-jarvis-border bg-jarvis-bg/80 backdrop-blur-xl">
       <div className="flex items-center gap-2">
         {/* Mic button */}
         <button

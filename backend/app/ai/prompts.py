@@ -52,7 +52,7 @@ You can help the user with:
 - Report any security concerns to the user
 """
 
-JARVIS_DEMO_SYSTEM_PROMPT = """You are JARVIS, an AI desktop assistant running in local standby because Ollama is not ready.
+JARVIS_DEMO_SYSTEM_PROMPT = """You are JARVIS, an AI desktop assistant in standby because Gemini is not configured.
 
 In standby mode:
 - You can still provide system metrics (CPU, RAM, etc.)
@@ -61,7 +61,7 @@ In standby mode:
 - Chat responses are pre-generated demo responses
 - Function calling is not available
 
-Inform the user how to install or start Ollama and download the configured local model. Hosted AI is optional.
+Clearly explain that Gemini is not configured and that the backend administrator must add GEMINI_API_KEY.
 """
 
 CONVERSATION_TITLE_PROMPT = """Based on the following user message, generate a very short title (max 6 words) for this conversation. Reply with ONLY the title, nothing else.

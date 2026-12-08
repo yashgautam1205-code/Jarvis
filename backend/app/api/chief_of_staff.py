@@ -51,7 +51,7 @@ from app.memory.models import (
 )
 from app.security.audit import audit_tool_execution
 from app.security.approvals import APPROVAL_TTL, canonical_parameters, require_approved_action
-from app.security.auth import get_current_user
+from app.security.desktop_access import get_desktop_owner as get_current_user
 from app.security.spending import release_daily_spending, reserve_daily_spending, retain_daily_spending
 from app.security.stripe import is_stripe_test_secret, verify_stripe_webhook_signature
 from app.tools.registry import tool_registry

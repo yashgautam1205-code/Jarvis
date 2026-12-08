@@ -21,6 +21,7 @@ class BackendManager extends EventEmitter {
     this.shutdownTimeout = options.shutdownTimeout || 5000;
     this.maxRetries = options.maxRetries ?? 3;
     this.env = options.env || {};
+    this.desktopToken = options.desktopToken || null;
     this.logFile = options.logFile || null;
 
     this._process = null;
@@ -207,7 +208,10 @@ class BackendManager extends EventEmitter {
         path: HEALTH_PATH,
         method: 'GET',
         timeout,
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          ...(this.desktopToken ? { 'X-Jarvis-Desktop-Token': this.desktopToken } : {}),
+        },
       }, (response) => {
         response.setEncoding('utf8');
         response.on('data', (chunk) => {
@@ -221,7 +225,9 @@ class BackendManager extends EventEmitter {
             health = null;
           }
           finish({
-            healthy: response.statusCode === 200 && health?.status === 'online',
+            healthy: response.statusCode === 200
+              && health?.status === 'online'
+              && health?.access_mode === 'trusted-desktop',
             statusCode: response.statusCode,
             body: health?.status ? `status=${health.status}` : body.slice(0, 200),
           });

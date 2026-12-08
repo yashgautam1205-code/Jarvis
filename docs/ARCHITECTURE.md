@@ -5,8 +5,8 @@
 ```mermaid
 flowchart LR
   User[User] --> UI[React renderer]
-  UI -->|same-origin API and WebSocket| API[FastAPI backend]
-  Electron[Electron main process] -->|starts and supervises| API
+  UI -->|Local API and WebSocket requests; token stays out of JavaScript| API[FastAPI backend]
+  Electron[Electron main process] -->|127.0.0.1, per-run credential, health supervision| API
   UI -->|validated contextBridge IPC| Electron
   API --> DB[(SQLite)]
   API --> AI[Ollama local or optional OpenAI]
@@ -75,17 +75,30 @@ sequenceDiagram
 ```
 
 The server—not the model or renderer—enforces authorization. Approval records are
-single-use, expire after 15 minutes, and bind to the authenticated local user,
+single-use, expire after 15 minutes, and bind to the stable local owner,
 action category/name, and canonicalized parameters.
 
-## Authentication
+## Single-user desktop trust
 
-Initial local setup creates one local account. Passwords are hashed with
-Argon2id. Successful login issues a random `HttpOnly`, `SameSite=Lax` session
-cookie; only a SHA-256 digest is stored in SQLite. Protected requests validate
-the session, expiry, revocation state, and trusted origin for mutations.
-Sessions are local to the JARVIS instance; this is not multi-tenant identity
-management.
+The Electron main process binds the backend to `127.0.0.1` and creates a random
+256-bit credential for each run. Its network hook injects that credential only
+for requests from the trusted main renderer to the exact loopback backend; the
+credential is not exposed through `contextBridge` or frontend configuration.
+External-backend test mode requires an explicitly supplied 256-bit credential.
+The backend validates it with a constant-time comparison, rejects untrusted
+origins, and separately protects WebSocket connections. The health probe also
+requires the credential and a desktop-only response marker so Electron does
+not adopt an older or unrelated local service.
+
+The database retains its `LocalUser` and owner-ID schema. On a fresh database,
+startup creates the stable `local-user` owner only if it is absent; existing
+users, session rows, approvals, workflows, reminders, and other owner-bound
+records are not rewritten or deleted. Login/session routes and UI are removed;
+legacy session rows are no longer used for API authorization. All private API
+routes resolve the stable owner after desktop-client validation. Stripe
+webhooks remain protected by timestamped signature verification, while the
+Google OAuth callback remains limited by persisted, expiring, single-use state
+bound to the local owner.
 
 ## Provider and document paths
 

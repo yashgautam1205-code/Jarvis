@@ -28,11 +28,11 @@ from app.api.chief_of_staff import (
     router as chief_of_staff_router,
     stripe_webhook_router,
 )
-from app.api.google import router as google_router
+from app.api.google import oauth_callback_router, router as google_router
 from app.core.workflow_scheduler import workflow_scheduler
 from app.core.payment_reconciliation_worker import stripe_reconciliation_worker
 from app.api.browser import router as browser_router
-from app.security.auth import router as auth_router, require_current_user
+from app.security.desktop_access import get_desktop_owner, require_desktop_client
 from app.voice.wake_word import wake_word_service
 from app.api.settings import SettingsUpdate, apply_runtime_setting
 from app.memory.repository import SettingsRepository
@@ -42,6 +42,9 @@ from pydantic import ValidationError
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown."""
+    desktop_token = settings.jarvis_desktop_token
+    if desktop_token is None or len(desktop_token.get_secret_value()) < 64:
+        raise RuntimeError("Electron must provide a 256-bit JARVIS_DESKTOP_TOKEN")
     logger.info(f"Starting {settings.app_name} v{settings.app_version}")
     await init_db()
     logger.info("Database initialized")
@@ -79,12 +82,17 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Approval-ID"],
 )
 
 # Include routers
-app.include_router(health_router, prefix="/api", tags=["Health"])
-app.include_router(auth_router, prefix="/api", tags=["Authentication"])
-protected = [Depends(require_current_user)]
+app.include_router(
+    health_router,
+    prefix="/api",
+    tags=["Health"],
+    dependencies=[Depends(require_desktop_client)],
+)
+protected = [Depends(get_desktop_owner)]
 app.include_router(chat_router, prefix="/api", tags=["Chat"], dependencies=protected)
 app.include_router(system_router, prefix="/api", tags=["System"], dependencies=protected)
 app.include_router(settings_router, prefix="/api", tags=["Settings"], dependencies=protected)
@@ -94,6 +102,7 @@ app.include_router(voice_router, prefix="/api", tags=["Voice"])
 app.include_router(chief_of_staff_router, prefix="/api", tags=["Chief of Staff"], dependencies=protected)
 app.include_router(stripe_webhook_router, prefix="/api", tags=["Stripe webhooks"])
 app.include_router(google_router, prefix="/api", tags=["Google Integrations"], dependencies=protected)
+app.include_router(oauth_callback_router, prefix="/api", tags=["Google OAuth callback"])
 app.include_router(browser_router, prefix="/api", tags=["Browser Automation"], dependencies=protected)
 
 

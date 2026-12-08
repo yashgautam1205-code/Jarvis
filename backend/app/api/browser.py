@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.memory.models import LocalUser
 from app.security.approvals import require_approved_action
-from app.security.auth import get_current_user
+from app.security.desktop_access import get_desktop_owner
 from app.security.public_network import PublicAddressProxy
 from app.tools.web_tools import _guard_public_request, _validate_public_page_url
 
@@ -121,7 +121,7 @@ async def browser_navigate(payload: BrowserNavigateRequest, db: AsyncSession = D
 async def browser_workflow(
     payload: BrowserWorkflowRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     valid, reason = await _validate_public_page_url(payload.url)
     if not valid:

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ─── Identity ────────────────────────────────────────────────────────
   isElectron: true,
   platform: process.platform,
+  backendPort: Number(process.env.JARVIS_BACKEND_PORT || 8000),
 
   // ─── Window Controls ─────────────────────────────────────────────────
   minimizeWindow: () => ipcRenderer.invoke('window-minimize'),

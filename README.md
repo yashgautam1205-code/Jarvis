@@ -49,8 +49,8 @@ A futuristic personal AI desktop assistant inspired by J.A.R.V.I.S. from Marvel'
 - The Automation page shows persisted workflow runs, action attempts, and
   recovery status; the dashboard task panel loads active runs from the backend
 - Dashboard approval review displays exact pending action parameters and
-  expiry, with explicit approve/reject decisions bound to the authenticated user
-- Approval records bind the authenticated local user, exact action parameters,
+  expiry, with explicit approve/reject decisions bound to the stable local owner
+- Approval records bind the local owner, exact action parameters,
   expiry, and one-time use
 - Local records for bills, expenses, refunds, bookings, reminders, daily
   briefings, plans, and workflow activity
@@ -78,6 +78,9 @@ A futuristic personal AI desktop assistant inspired by J.A.R.V.I.S. from Marvel'
   not verified in this environment
 - Settings displays provider configuration and connection state; the Electron
   OAuth window is restricted to Google Accounts and JARVIS's local app origin
+- The Windows desktop opens directly into the dashboard with no login screen.
+  Electron binds the backend to loopback and injects a per-run credential only
+  from the trusted renderer; credentials never enter frontend JavaScript.
 
 ### 🧠 Persistent Memory
 - Conversation history and long-term memories are stored separately in SQLite
@@ -464,8 +467,8 @@ chat.
 
 ## Packaging for Distribution
 
-On Windows, install the Node.js dependencies and prepare the Python backend
-environment first, then build the frontend and NSIS installer:
+On Windows, install the Node.js dependencies and prepare the 64-bit Python 3.13
+backend build environment, then build the frontend and NSIS installer:
 
 ```bash
 Set-Location C:\Jarvis
@@ -473,15 +476,21 @@ npm install
 npm run build:windows
 ```
 
-The installer is written to `dist-electron/`. It includes the Electron app,
-frontend, and backend source code, but does **not** bundle Python or Python
-packages. Install Python 3.10+ and run
-`backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt`
-before launching the installed app, or set `JARVIS_PYTHON_PATH` to an interpreter
-with those requirements installed. The generated user configuration is stored at
-`%APPDATA%\JARVIS\.env`; SQLite data and logs are stored in the app's per-user data
-directory. Optional hosted-provider credentials belong only in this backend
-environment, never in frontend files.
+The installer is written to `dist-electron/`. The Windows package includes a
+relocatable CPython runtime and the backend runtime dependencies copied from
+`backend/.venv`; installed JARVIS does not require Python on `PATH`, the source
+checkout, or the development virtual environment. The package excludes Python
+test tools, `.env` files, `backend.env`, databases, and downloaded voice models.
+It includes only the sanitized `.env.example` template. The generated user
+configuration is stored at `%APPDATA%\JARVIS\.env`; SQLite data and logs are
+stored in the app's per-user data directory. Optional hosted-provider
+credentials belong only in this backend environment, never in frontend files.
+
+The Windows build script uses `backend/.venv/Scripts/python.exe` to assemble
+the portable runtime. Create that environment and install
+`backend/requirements.txt` before running the build. A Piper voice model is not
+bundled; set `PIPER_MODEL_PATH` to a user-owned model file to enable local
+speech synthesis after installation.
 
 ---
 
@@ -503,12 +512,12 @@ environment, never in frontend files.
   outcomes retain the reservation and may continue limiting spending until
   resolved. The Payments panel shows background-job status and manual review
   remains available when automatic retries are exhausted
-- Voice features require additional setup (faster-whisper model download, piper installation)
+- Voice features require additional setup (faster-whisper model download and a user-supplied Piper voice model)
 - Wake-word detection is optional, disabled by default, and requires microphone
   permissions plus a one-time model download
 - Windows media controls depend on the active player's Global System Media
   Transport Controls support; media command acceptance does not guarantee sound
-- The Windows installer does not bundle Python or backend dependencies
+- The current NSIS package includes Python and backend dependencies, but the installed Electron first-launch flow has not yet passed verification on this host
 - Keyless search and page extraction depend on the configured search engine's
   HTML structure and on sites allowing bounded public-page requests
 - YouTube automation depends on the site's current page structure, autoplay

@@ -9,6 +9,7 @@ interface Window {
   electronAPI?: {
     isElectron?: boolean;
     platform?: string;
+    backendPort?: number;
     minimizeWindow?: () => Promise<void>;
     maximizeWindow?: () => Promise<void>;
     closeWindow?: () => Promise<void>;

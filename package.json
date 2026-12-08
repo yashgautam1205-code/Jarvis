@@ -11,8 +11,8 @@
     "dev:electron": "wait-on http://localhost:3000 && electron .",
     "build": "npm run build:frontend && npm run build:electron",
     "build:frontend": "cd frontend && npm run build",
-    "build:electron": "electron-builder --config electron-builder.json",
-    "build:windows": "npm run build:frontend && electron-builder --config electron-builder.json --win nsis",
+    "build:electron": "node scripts/build-electron.js",
+    "build:windows": "npm run build:frontend && node scripts/build-electron.js --windows",
     "postinstall": "cd frontend && npm install"
   },
   "devDependencies": {

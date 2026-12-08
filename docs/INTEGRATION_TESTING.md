@@ -2,6 +2,24 @@
 
 Local tests use mocked HTTP responses where provider credentials are unavailable. A mocked response validates request/response handling only; it is not evidence that Google, Stripe, a booking provider, or a filing service was tested.
 
+## Single-user desktop access
+
+JARVIS opens directly into the dashboard; there is no login or registration
+flow and the renderer does not request `/api/auth/status`. Electron binds its
+managed backend to `127.0.0.1`, creates a fresh 256-bit access credential per
+run, and injects it only into requests from the trusted main renderer. The
+credential is not exposed to frontend JavaScript or saved in an environment
+file. The backend health endpoint requires this credential. External-backend
+E2E mode supplies the same generated credential to the test backend and
+Electron. Protected endpoints also reject untrusted origins; Stripe webhooks
+continue to rely on signature verification, and the Google OAuth callback
+requires its existing one-use, owner-bound state.
+
+The persistent owner identity remains `local-user`. Existing user rows,
+sessions, and owner-bound application data are retained; legacy sessions no
+longer authorize requests. This mode is intended for the Windows desktop
+application, not as a general network-facing API server.
+
 ## Google Gemini
 
 Gemini is the only AI provider used by chat. Configure `GEMINI_API_KEY` in a
@@ -21,11 +39,11 @@ implementation has not been verified against a real Gemini account.
 ## Google OAuth and Workspace
 
 1. In Google Cloud Console, create a development project, enable the Gmail API and Google Calendar API, configure the OAuth consent screen, and add the dedicated development account as a test user. Create an OAuth client that supports the local redirect flow.
-2. Register the exact redirect URI for the app being tested. Vite development uses `http://localhost:3000/api/integrations/google/callback`; packaged Electron uses `http://127.0.0.1:8000/api/integrations/google/callback`. A mismatch is reported by Google as `redirect_uri_mismatch`.
+2. Register the exact redirect URI for the app being tested: `http://127.0.0.1:8000/api/integrations/google/callback` by default. A mismatch is reported by Google as `redirect_uri_mismatch`.
 3. Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_TOKEN_ENCRYPTION_KEY` in the backend environment. Never add credentials to the repository or logs. The settings endpoint lists missing variables: `GET /api/integrations/google/status`.
 4. Generate a Fernet key locally with:
    `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
-5. Start JARVIS, sign in, and connect Google from Settings (or open `/api/integrations/google/authorize`). Confirm the consent screen lists these scopes: `openid`, `email`, `gmail.readonly`, `gmail.compose`, `gmail.send`, and `calendar`. The Calendar scope grants calendar read/write access. Google may require app verification before external users can authorize sensitive scopes; keep the test app restricted to registered test users.
+5. Start JARVIS and connect Google from Settings. The Electron OAuth window opens the local authorize route with the desktop credential; the callback is validated using its one-use state. Confirm the consent screen lists these scopes: `openid`, `email`, `gmail.readonly`, `gmail.compose`, `gmail.send`, and `calendar`. The Calendar scope grants calendar read/write access. Google may require app verification before external users can authorize sensitive scopes; keep the test app restricted to registered test users.
 6. Verify token lifecycle. Access tokens refresh automatically when expired or within 30 seconds of expiry; if Google returns `invalid_grant`, Settings reports that reconnection is required. A rotated refresh token is encrypted and saved. Disconnect from Settings, verify `/api/integrations/google/status` reports `disconnected`, then reconnect. If remote revocation fails, local access is disabled and the status is `revocation_pending`; retry disconnect after fixing connectivity.
 7. For each operation, record only a provider-issued identifier and the test result:
    - Gmail read/search and full-message detail
@@ -36,7 +54,7 @@ implementation has not been verified against a real Gemini account.
 
 An approval ID is single-use and bound to the exact action and parameters. If a request changes after approval, create and approve a new request. An HTTP success response alone is not evidence of an external mutation: retrieve the message/event from Google and verify the returned provider ID.
 
-`backend/tests/integration/test_google_oauth.py` uses mocked Google endpoints. It verifies callback state, encrypted token storage, requested scopes, refresh/rotation, revoked-token diagnostics, and revocation retry; it does not authorize a real account. OAuth state is stored as a hash in SQLite, expires after ten minutes, is single-use, and is bound to the initiating local user. A callback after a backend restart uses the persisted state. Keep the local Fernet key stable while encrypted credentials exist. Changing it makes previously saved credentials unreadable and requires reconnecting Google.
+`backend/tests/integration/test_google_oauth.py` uses mocked Google endpoints. It verifies callback state, encrypted token storage, requested scopes, refresh/rotation, revoked-token diagnostics, and revocation retry; it does not authorize a real account. OAuth state is stored as a hash in SQLite, expires after ten minutes, is single-use, and is bound to the local owner. A callback after a backend restart uses the persisted state. Keep the local Fernet key stable while encrypted credentials exist. Changing it makes previously saved credentials unreadable and requires reconnecting Google.
 
 ## Olostep test safety
 
@@ -160,6 +178,6 @@ The backend tests use mocked Google APIs for OAuth callback/token refresh and Gm
 - Provider verification remains blocked: no Stripe test key/webhook secret or Google client ID, client secret, and token encryption key were configured. No provider interaction is claimed.
 
 - Google OAuth callback, refresh-token expiry handling, encrypted credential persistence, and one-use OAuth state are locally tested against mocked endpoints; live account consent and provider requests were not verified.
-- The final native renderer journey verified authentication, approval lifecycle/replay, Gmail/Calendar approval gates, PDF form value verification, private-network denial, workflow pause/resume/cancel/recovery, payment reconciliation behavior with Stripe credentials absent, IPC allowlisting, renderer reload, and backend/Electron restart. Navigation is acknowledged only after the target route is observed; interrupted automation reports a visible failure status.
+- The final native renderer journey verified direct dashboard startup without a login screen, desktop access, approval lifecycle/replay, Gmail/Calendar approval gates, PDF form value verification, private-network denial, workflow pause/resume/cancel/recovery, payment reconciliation behavior with Stripe credentials absent, IPC allowlisting, renderer reload, and backend/Electron restart. Navigation is acknowledged only after the target route is observed; interrupted automation reports a visible failure status.
 - Restart recovery automatically resumes safe read-only actions and skips completed checkpoints. Uncertain actions require evidence-backed manual resolution; consequential retries require a fresh approval. Scheduling/recovery remains in-process, not distributed.
 - No live Google or Stripe test-mode credentials were available. No live Gmail/Calendar mutation, Stripe checkout, external booking, or form submission is claimed.

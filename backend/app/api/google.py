@@ -24,9 +24,10 @@ from app.core.database import get_db
 from app.memory.models import ConnectedAccount, ApprovalRequest, LocalUser, OAuthState
 from app.security.audit import audit_tool_execution
 from app.security.approvals import require_approved_action
-from app.security.auth import get_current_user
+from app.security.desktop_access import LOCAL_OWNER_ID, get_desktop_owner
 
 router = APIRouter()
+oauth_callback_router = APIRouter()
 SCOPES = [
     "openid",
     "email",
@@ -129,7 +130,10 @@ def _configured() -> bool:
     )
 
 
-@router.get("/integrations/google/status")
+@router.get(
+    "/integrations/google/status",
+    dependencies=[Depends(get_desktop_owner)],
+)
 async def google_status(db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(ConnectedAccount).where(ConnectedAccount.provider == "google"))
     account = result.scalar_one_or_none()
@@ -154,7 +158,7 @@ async def google_status(db: AsyncSession = Depends(get_db)):
 @router.get("/integrations/google/authorize")
 async def google_authorize(
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     if not _configured():
         raise HTTPException(
@@ -183,15 +187,14 @@ async def google_authorize(
     return RedirectResponse(f"{OAUTH_AUTHORIZE_URL}?{urlencode(params)}")
 
 
-@router.get("/integrations/google/callback")
+@oauth_callback_router.get("/integrations/google/callback")
 async def google_callback(
     code: str | None = Query(default=None, max_length=4096),
     state: str = Query(min_length=32, max_length=256),
     error: str | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
 ):
-    await _consume_oauth_state(db, state, current_user.id)
+    await _consume_oauth_state(db, state, LOCAL_OWNER_ID)
     if error:
         raise HTTPException(status_code=400, detail=f"Google authorization failed: {error}")
     if not code:
@@ -377,7 +380,7 @@ async def _create_gmail_draft(to: str, subject: str, body: str, db: AsyncSession
 async def gmail_send(
     payload: GmailSendRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     encoded = _encoded_email(payload.to, payload.subject, payload.body)
     approval = await _require_approved_action(
@@ -418,7 +421,7 @@ async def gmail_send(
 async def calendar_create(
     payload: CalendarCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     approval = await _require_approved_action(
         db,
@@ -461,7 +464,7 @@ async def calendar_create(
 async def gmail_create_draft(
     payload: GmailSendRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     _encoded_email(payload.to, payload.subject, payload.body)
     approval = await _require_approved_action(
@@ -486,7 +489,7 @@ async def calendar_reschedule(
     event_id: str,
     payload: CalendarUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     approval = await _require_approved_action(
         db,
@@ -531,7 +534,7 @@ async def calendar_cancel(
     event_id: str,
     approval_id: str | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: LocalUser = Depends(get_current_user),
+    current_user: LocalUser = Depends(get_desktop_owner),
 ):
     approval = await _require_approved_action(
         db,

@@ -53,6 +53,25 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _apply_sqlite_migrations(conn)
+    await _ensure_local_owner()
+
+
+async def _ensure_local_owner() -> None:
+    """Create the stable owner row on new installs without changing existing users."""
+    from uuid import uuid4
+
+    from app.memory.models import LocalUser
+    from app.security.desktop_access import LOCAL_OWNER_ID
+
+    async with async_session_factory() as session:
+        owner = await session.get(LocalUser, LOCAL_OWNER_ID)
+        if owner is None:
+            session.add(LocalUser(
+                id=LOCAL_OWNER_ID,
+                username=f"desktop-owner-{uuid4().hex}",
+                password_hash="!desktop-only!",
+            ))
+            await session.commit()
 
 
 async def _apply_sqlite_migrations(conn) -> None:

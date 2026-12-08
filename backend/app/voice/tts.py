@@ -1,6 +1,7 @@
 """Text-to-speech using the Piper command-line executable."""
 
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
@@ -14,22 +15,28 @@ logger = get_logger("voice.tts")
 
 
 def _synthesize_sync(text: str) -> bytes:
-    executable = shutil.which(settings.piper_executable)
-    if executable is None:
-        venv_executable = Path(sys.executable).with_name(
-            "piper.exe" if sys.platform == "win32" else "piper"
-        )
-        if venv_executable.is_file():
-            executable = str(venv_executable)
-    if executable is None:
-        raise RuntimeError(
-            f"Piper executable '{settings.piper_executable}' was not found. "
-            "Install piper-tts and ensure piper is on PATH."
-        )
+    bundled_python = os.environ.get("JARVIS_BUNDLED_PYTHON") == "1"
+    if bundled_python and settings.piper_executable == "piper":
+        command = [sys.executable, "-m", "piper"]
+    else:
+        executable = shutil.which(settings.piper_executable)
+        if executable is None:
+            venv_executable = Path(sys.executable).with_name(
+                "piper.exe" if sys.platform == "win32" else "piper"
+            )
+            if venv_executable.is_file():
+                executable = str(venv_executable)
+        if executable is None:
+            raise RuntimeError(
+                f"Piper executable '{settings.piper_executable}' was not found. "
+                "Install piper-tts and ensure piper is on PATH."
+            )
+        command = [executable]
 
     model_path = Path(settings.piper_model_path).expanduser()
     if not model_path.is_absolute():
-        model_path = Path.cwd() / model_path
+        data_dir = Path(os.environ.get("JARVIS_USER_DATA_DIR", Path.cwd()))
+        model_path = data_dir / model_path
     if not model_path.is_file():
         raise RuntimeError(
             f"Piper voice model was not found at '{model_path}'. "
@@ -43,7 +50,7 @@ def _synthesize_sync(text: str) -> bytes:
 
         result = subprocess.run(
             [
-                executable,
+                *command,
                 "-m",
                 str(model_path),
                 "--length_scale",

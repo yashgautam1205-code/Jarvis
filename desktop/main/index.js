@@ -23,6 +23,7 @@ const BG_COLOR = '#05080D';
 const BACKEND_STARTUP_TIMEOUT_MS = 45000;
 const RENDERER_LOAD_TIMEOUT_MS = 30000;
 const RENDERER_READY_TIMEOUT_MS = 15000;
+const DESKTOP_TOKEN_HEADER = 'X-Jarvis-Desktop-Token';
 
 function resolveBackendPort() {
   const value = process.env.JARVIS_BACKEND_PORT === undefined
@@ -35,6 +36,7 @@ function resolveBackendPort() {
 }
 
 let BACKEND_PORT = 8000;
+let desktopAccessToken = null;
 
 // The dedicated YouTube player must be allowed to autoplay the user's selected result.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -376,8 +378,7 @@ function openGoogleOAuthWindow() {
     return;
   }
 
-  const appOrigin = IS_DEV ? VITE_DEV_URL : `http://127.0.0.1:${BACKEND_PORT}`;
-  const authorizeUrl = `${appOrigin}/api/integrations/google/authorize`;
+  const authorizeUrl = `http://127.0.0.1:${BACKEND_PORT}/api/integrations/google/authorize`;
   const oauthWindow = new BrowserWindow({
     parent: mainWindow || undefined,
     width: 620,
@@ -789,6 +790,13 @@ function registerIPCHandlers() {
 // ─── Backend Management ──────────────────────────────────────────────────────
 
 function resolvePythonPath(backendDir) {
+  if (app.isPackaged && process.platform === 'win32') {
+    const bundledPython = path.join(backendDir, 'runtime', 'python', 'python.exe');
+    if (!fs.existsSync(bundledPython)) {
+      throw new Error(`The bundled Python backend runtime was not found at ${bundledPython}. Rebuild or reinstall JARVIS.`);
+    }
+    return bundledPython;
+  }
   if (process.env.JARVIS_PYTHON_PATH) return process.env.JARVIS_PYTHON_PATH;
   const isWin = process.platform === 'win32';
   const venvPython = isWin
@@ -816,6 +824,8 @@ async function startBackend() {
   fs.mkdirSync(logsDir, { recursive: true });
 
   const backendEnv = {};
+  backendEnv.JARVIS_DESKTOP_TOKEN = desktopAccessToken;
+  backendEnv.PORT = String(BACKEND_PORT);
   if (app.isPackaged) {
     const userEnvFile = path.join(userDataDir, '.env');
     if (!fs.existsSync(userEnvFile)) {
@@ -824,16 +834,21 @@ async function startBackend() {
       fs.copyFileSync(template, userEnvFile);
     }
     backendEnv.JARVIS_ENV_FILE = userEnvFile;
+    backendEnv.JARVIS_USER_DATA_DIR = userDataDir;
     backendEnv.JARVIS_FRONTEND_DIST = path.join(process.resourcesPath, 'frontend', 'dist');
     backendEnv.DATABASE_PATH = path.join(dataDir, 'jarvis.db');
     backendEnv.DATABASE_URL = `sqlite+aiosqlite:///${path.join(dataDir, 'jarvis.db').replace(/\\/g, '/')}`;
     backendEnv.LOG_FILE = path.join(logsDir, 'jarvis.log');
+    if (process.platform === 'win32') {
+      backendEnv.JARVIS_BUNDLED_PYTHON = '1';
+    }
   }
 
   backendManager = new BackendManager({
     pythonPath: pythonPath,
     backendDir: backendDir,
     env: backendEnv,
+    desktopToken: desktopAccessToken,
     host: '127.0.0.1',
     port: BACKEND_PORT,
     startupTimeout: BACKEND_STARTUP_TIMEOUT_MS,
@@ -851,7 +866,9 @@ async function startBackend() {
       mainWindow.webContents.send('jarvis-backend-status', {
         state: 'error',
         error: error || 'Backend startup failed.',
-        setup: 'Install Python 3.10+ and backend requirements, or set JARVIS_PYTHON_PATH.',
+        setup: app.isPackaged
+          ? 'The bundled backend runtime could not start. Repair or reinstall JARVIS and check the application logs.'
+          : 'Install Python 3.10+ and backend requirements, or set JARVIS_PYTHON_PATH.',
       });
     }
   });
@@ -886,6 +903,14 @@ async function startBackend() {
 app.whenReady().then(async () => {
   if (!gotTheLock || appIsQuitting) return;
   BACKEND_PORT = resolveBackendPort();
+  if (process.env.JARVIS_AUTO_START_BACKEND === 'false') {
+    desktopAccessToken = process.env.JARVIS_DESKTOP_TOKEN || null;
+    if (!desktopAccessToken || !/^[a-f0-9]{64}$/i.test(desktopAccessToken)) {
+      throw new Error('External-backend desktop mode requires a 256-bit JARVIS_DESKTOP_TOKEN.');
+    }
+  } else {
+    desktopAccessToken = crypto.randomBytes(32).toString('hex');
+  }
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const audioOnly = details?.mediaTypes?.includes('audio') && !details?.mediaTypes?.includes('video');
     if (
@@ -942,10 +967,35 @@ app.whenReady().then(async () => {
   });
 
   session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: [`http://127.0.0.1:${BACKEND_PORT}/*`] },
+    {
+      urls: [
+        `http://127.0.0.1:${BACKEND_PORT}/*`,
+        `ws://127.0.0.1:${BACKEND_PORT}/*`,
+      ],
+    },
     (details, callback) => {
       const requestHeaders = { ...details.requestHeaders };
-      if (requestHeaders.Origin === 'null') {
+      for (const headerName of Object.keys(requestHeaders)) {
+        if (headerName.toLowerCase() === DESKTOP_TOKEN_HEADER.toLowerCase()) {
+          delete requestHeaders[headerName];
+        }
+      }
+
+      const requestUrl = new URL(details.url);
+      const isMainRenderer = mainWindow
+        && !mainWindow.isDestroyed()
+        && details.webContentsId === mainWindow.webContents.id
+        && isTrustedAppUrl(mainWindow.webContents.getURL())
+        && isTrustedAppUrl(details.frame?.url || '');
+      const isOAuthAuthorizeRequest = googleOAuthWindow
+        && !googleOAuthWindow.isDestroyed()
+        && details.webContentsId === googleOAuthWindow.webContents.id
+        && requestUrl.pathname === '/api/integrations/google/authorize';
+
+      if (isMainRenderer || isOAuthAuthorizeRequest) {
+        requestHeaders[DESKTOP_TOKEN_HEADER] = desktopAccessToken;
+      }
+      if (isMainRenderer && requestHeaders.Origin === 'null') {
         requestHeaders.Origin = 'http://127.0.0.1:3000';
       }
       callback({ requestHeaders });

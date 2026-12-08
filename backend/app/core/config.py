@@ -129,6 +129,7 @@ class Settings(BaseSettings):
     stripe_reconciliation_max_attempts: int = Field(default=8, ge=1, le=20)
 
     # Security
+    jarvis_desktop_token: Optional[SecretStr] = None
     allowed_directories: str = str(Path.home())
     max_file_size_mb: int = 50
 

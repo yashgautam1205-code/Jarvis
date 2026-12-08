@@ -5,6 +5,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import os
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -46,13 +47,21 @@ def assert_port_free(port: int) -> None:
             raise RuntimeError(f"Required E2E port {port} is already in use") from exc
 
 
-def wait_http(url: str, process: subprocess.Popen, timeout: float = 45) -> None:
+def wait_http(
+    url: str,
+    process: subprocess.Popen,
+    timeout: float = 45,
+    desktop_token: str | None = None,
+) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Process exited before becoming ready: {url}")
         try:
-            with urllib.request.urlopen(url, timeout=1) as response:
+            request = urllib.request.Request(url)
+            if desktop_token:
+                request.add_header("X-Jarvis-Desktop-Token", desktop_token)
+            with urllib.request.urlopen(request, timeout=1) as response:
                 if response.status == 200:
                     return
         except (OSError, urllib.error.URLError):
@@ -263,9 +272,11 @@ async def browser_api(page, path: str, method: str = "GET", body=None):
         """async args => {
           const {path, method} = args;
           const hasBody = Object.prototype.hasOwnProperty.call(args, 'body');
-          const response = await fetch(`/api${path}`, {
+          const backendOrigin = window.electronAPI?.isElectron
+            ? `http://127.0.0.1:${window.electronAPI.backendPort ?? 8000}`
+            : window.location.origin;
+          const response = await fetch(`${backendOrigin}/api${path}`, {
             method,
-            credentials: 'same-origin',
             headers: hasBody ? {'Content-Type': 'application/json'} : {},
             body: hasBody ? JSON.stringify(args.body) : undefined,
           });
@@ -321,10 +332,8 @@ async def connect_electron(playwright, process, devtools_file: Path, log_path: P
                         await page.wait_for_function(
                             "() => {"
                             "const root = document.querySelector('#root');"
-                            "const authReady = root?.querySelector('[aria-label=\"Lock JARVIS and sign out\"]')"
-                            "|| Boolean(root?.querySelector('button[type=\"submit\"]:not([disabled])'))"
-                            "|| Boolean(root?.querySelector('[role=\"alert\"]'));"
-                            "return root?.childElementCount > 0 && authReady"
+                            "const dashboardReady = root?.querySelector('[aria-label=\"JARVIS assistant workspace\"]');"
+                            "return root?.childElementCount > 0 && dashboardReady"
                             "&& window.electronAPI?.isElectron === true"
                             "&& typeof window.electronAPI?.reportRendererReady === 'function';"
                             "}",
@@ -358,7 +367,11 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 stdout=backend_log,
                 stderr=subprocess.STDOUT,
             )
-            wait_http("http://127.0.0.1:8000/api/health", backend_process)
+            wait_http(
+                "http://127.0.0.1:8000/api/health",
+                backend_process,
+                desktop_token=service_env["JARVIS_DESKTOP_TOKEN"],
+            )
 
             vite_bin = FRONTEND / "node_modules" / "vite" / "bin" / "vite.js"
             node = shutil.which("node")
@@ -409,11 +422,9 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 )
                 raise
             safe_print(f"Electron renderer ready: {page.url}")
-            await page.get_by_label("Username").fill("jarvis-e2e")
-            await page.get_by_label("Password").fill("A3-e2e-password-2026!")
-            await page.get_by_role("button", name="Create account").click()
-            await page.get_by_role("button", name="Lock JARVIS and sign out").wait_for(timeout=15000)
-            safe_print("Local account created and signed in")
+            await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=15000)
+            assert await page.locator('input[type="password"]').count() == 0
+            safe_print("Dashboard opened directly without a login screen")
 
             renderer_errors: list[str] = []
             page.on("pageerror", lambda error: renderer_errors.append(str(error)))
@@ -645,7 +656,11 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
             assert prepared["status"] == 200 and prepared["data"]["prepared"]
             pdf_bytes = await page.evaluate(
                 """async (url) => {
-                  const response = await fetch(url);
+                  const backendOrigin = window.electronAPI?.isElectron
+                    ? `http://127.0.0.1:${window.electronAPI.backendPort ?? 8000}`
+                    : window.location.origin;
+                  const downloadUrl = url.startsWith('/') ? `${backendOrigin}${url}` : url;
+                  const response = await fetch(downloadUrl);
                   if (!response.ok) throw new Error(`Prepared PDF download failed (${response.status})`);
                   return Array.from(new Uint8Array(await response.arrayBuffer()));
                 }""",
@@ -689,6 +704,8 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 (unsafe_run_id,),
             )
 
+            await page.goto("http://localhost:3000/")
+            await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=10000)
             stop_process(backend_process)
             backend_process = subprocess.Popen(
                 [
@@ -700,25 +717,28 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
             )
-            wait_http("http://127.0.0.1:8000/api/health", backend_process)
+            wait_http(
+                "http://127.0.0.1:8000/api/health",
+                backend_process,
+                desktop_token=service_env["JARVIS_DESKTOP_TOKEN"],
+            )
             await asyncio.sleep(2)
             page = context.pages[0]
             await page.reload()
-            await page.get_by_role("button", name="Lock JARVIS and sign out").wait_for(timeout=15000)
-            safe_print("Backend restarted; Electron session persisted")
+            try:
+                await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=15000)
+            except Exception as exc:
+                body = await page.locator("body").inner_text(timeout=2000)
+                raise RuntimeError(
+                    "Dashboard did not return after backend restart; "
+                    f"url={page.url!r}, body={body[:1200]!r}"
+                ) from exc
+            safe_print("Backend restarted; dashboard remained available without a login session")
             safe_history = await browser_api(page, f"/workflows/{workflow_id}/runs")
             assert safe_history["data"][0]["status"] == "completed"
             assert safe_history["data"][0]["actions"][0]["attempt_count"] == 1
             unsafe_history = await browser_api(page, f"/workflows/{unsafe['data']['id']}/runs")
             assert unsafe_history["data"][0]["status"] == "recovery_review_required"
-
-            await page.get_by_role("button", name="Lock JARVIS and sign out").click()
-            await page.get_by_role("button", name="Sign in").wait_for(timeout=10000)
-            safe_print("Signed out before login verification")
-            await page.get_by_label("Username").fill("jarvis-e2e")
-            await page.get_by_label("Password").fill("A3-e2e-password-2026!")
-            await page.get_by_role("button", name="Sign in").click()
-            await page.get_by_role("button", name="Lock JARVIS and sign out").wait_for(timeout=10000)
 
             tray_result = await page.evaluate(
                 "() => window.electronAPI.setTrayEnabled(true)"
@@ -763,7 +783,13 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
                 playwright, electron_process, devtools_file, database.with_suffix(".backend.log"),
             )
             safe_print(f"Electron restarted with renderer state: {(await page.locator('body').inner_text())[:160]}")
-            await page.get_by_role("button", name="Lock JARVIS and sign out").wait_for(timeout=15000)
+            await page.get_by_role("region", name="JARVIS assistant workspace").wait_for(timeout=15000)
+            assert await page.locator('input[type="password"]').count() == 0
+            restart_health = await browser_api(page, "/health")
+            assert restart_health["status"] == 200 and restart_health["data"]["status"] == "online"
+            persisted_history = await browser_api(page, f"/workflows/{workflow_id}/runs")
+            assert persisted_history["status"] == 200
+            assert persisted_history["data"][0]["status"] == "completed"
             second_electron_pid = electron_process.pid
             await page.evaluate("() => { window.electronAPI.closeWindow(); return true; }")
             await asyncio.to_thread(electron_process.wait, 10)
@@ -775,7 +801,7 @@ async def electron_journey(database: Path, user_data: Path, service_env: dict[st
             electron_process = None
             safe_print("Electron shutdown closed its CDP listener and child processes")
             safe_print("Native Electron renderer E2E: PASS")
-            safe_print("Covered auth, dashboard tabs/navigation/resizing, approval lifecycle/replay, UI-approved PDF execution and verification, payment reconciliation display/error handling, Gmail/Calendar approval gates, private-network denial, workflow pause/resume/cancellation/recovery/idempotent checkpointing, live dashboard data, Google/Stripe status UI, tray hide/restore, reminder delivery while hidden, IPC allowlist/navigation, renderer reload, backend restart, and Electron restart.")
+            safe_print("Covered direct dashboard startup, dashboard tabs/navigation/resizing, approval lifecycle/replay, UI-approved PDF execution and verification, payment reconciliation display/error handling, Gmail/Calendar approval gates, private-network denial, workflow pause/resume/cancellation/recovery/idempotent checkpointing, live dashboard data, Google/Stripe status UI, tray hide/restore, reminder delivery while hidden, IPC allowlist/navigation, renderer reload, backend restart, and Electron restart.")
             safe_print("Google and Stripe provider mutations remain mocked/blocked; no live credentials were used.")
             await browser.close()
         finally:
@@ -822,12 +848,14 @@ def main() -> int:
         temp = Path(directory)
         database = temp / "jarvis-e2e.db"
         environment = os.environ.copy()
+        desktop_token = secrets.token_hex(32)
         environment.update({
             "DATABASE_URL": f"sqlite+aiosqlite:///{database.as_posix()}",
             "DATABASE_PATH": str(database),
             "ALLOWED_DIRECTORIES": str(temp),
             "JARVIS_USER_DATA_DIR": str(temp / "electron-user-data"),
             "JARVIS_AUTO_START_BACKEND": "false",
+            "JARVIS_DESKTOP_TOKEN": desktop_token,
             "GOOGLE_CLIENT_ID": "",
             "GOOGLE_CLIENT_SECRET": "",
             "GOOGLE_TOKEN_ENCRYPTION_KEY": "",

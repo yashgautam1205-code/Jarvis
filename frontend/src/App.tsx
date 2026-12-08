@@ -12,7 +12,6 @@ import RemindersPage from './pages/RemindersPage';
 import ApprovalsPage from './pages/ApprovalsPage';
 import ToolsPage from './pages/ToolsPage';
 import OperationsPage from './pages/OperationsPage';
-import AuthGate from './components/AuthGate';
 
 export default function App() {
   const [automationStatus, setAutomationStatus] = useState<{
@@ -21,42 +20,52 @@ export default function App() {
     error?: string;
   }>({ state: 'idle' });
 
+  useEffect(() => {
+    const reportRendererReady = window.electronAPI?.reportRendererReady;
+    if (!reportRendererReady) return;
+    void reportRendererReady().then((result) => {
+      if (result && !result.ready) {
+        console.error('[JARVIS] Main process rejected renderer readiness:', result.error);
+      }
+    }).catch((requestError) => {
+      console.error('[JARVIS] Could not report renderer readiness:', requestError);
+    });
+  }, []);
+
   return (
-    <AuthGate>
-      <BrowserRouter>
-        <BackendStatusNotice />
-        <RendererAutomationBridge onStatus={setAutomationStatus} />
-        {automationStatus.state !== 'idle' && (
-          <div
-            aria-live="polite"
-            className={`fixed top-3 right-4 z-50 rounded border px-3 py-2 text-xs ${
-              automationStatus.state === 'failed'
-                ? 'border-jarvis-error/50 bg-jarvis-bg text-jarvis-error'
-                : 'border-jarvis-cyan/40 bg-jarvis-bg text-jarvis-cyan'
-            }`}
-            role={automationStatus.state === 'failed' ? 'alert' : 'status'}
-          >
-            Renderer automation {automationStatus.state}
-            {automationStatus.error ? `: ${automationStatus.error}` : ''}
-          </div>
-        )}
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/tasks" element={<TasksPage />} />
-          <Route path="/calendar" element={<CalendarPage />} />
-          <Route path="/reminders" element={<RemindersPage />} />
-          <Route path="/approvals" element={<ApprovalsPage />} />
-          <Route path="/tools" element={<ToolsPage />} />
-          <Route path="/operations" element={<OperationsPage />} />
-          <Route path="/integrations" element={<SettingsPage />} />
-          <Route path="/conversations" element={<ConversationsPage />} />
-          <Route path="/automation" element={<AutomationPage />} />
-          <Route path="/memory" element={<MemoryPage />} />
-          <Route path="/system" element={<SystemMonitorPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthGate>
+    <BrowserRouter>
+      <BackendStatusNotice />
+      <RendererAutomationBridge onStatus={setAutomationStatus} />
+      {automationStatus.state !== 'idle' && (
+        <div
+          aria-live="polite"
+          className={`fixed top-3 right-4 z-50 rounded border px-3 py-2 text-xs ${
+            automationStatus.state === 'failed'
+              ? 'border-jarvis-error/50 bg-jarvis-bg text-jarvis-error'
+              : 'border-jarvis-cyan/40 bg-jarvis-bg text-jarvis-cyan'
+          }`}
+          role={automationStatus.state === 'failed' ? 'alert' : 'status'}
+        >
+          Renderer automation {automationStatus.state}
+          {automationStatus.error ? `: ${automationStatus.error}` : ''}
+        </div>
+      )}
+      <Routes>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/tasks" element={<TasksPage />} />
+        <Route path="/calendar" element={<CalendarPage />} />
+        <Route path="/reminders" element={<RemindersPage />} />
+        <Route path="/approvals" element={<ApprovalsPage />} />
+        <Route path="/tools" element={<ToolsPage />} />
+        <Route path="/operations" element={<OperationsPage />} />
+        <Route path="/integrations" element={<SettingsPage />} />
+        <Route path="/conversations" element={<ConversationsPage />} />
+        <Route path="/automation" element={<AutomationPage />} />
+        <Route path="/memory" element={<MemoryPage />} />
+        <Route path="/system" element={<SystemMonitorPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+      </Routes>
+    </BrowserRouter>
   );
 }
 

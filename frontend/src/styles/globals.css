@@ -228,7 +228,6 @@ body {
 .topbar-left,
 .topbar-right,
 .topbar-model,
-.topbar-account,
 .topbar-window-controls {
   display: flex;
   align-items: center;
@@ -247,49 +246,6 @@ body {
 .topbar-response { color: #53dfaa; font-size: 11px; font-variant-numeric: tabular-nums; }
 .topbar-clock { display: flex; gap: 9px; color: #8395ad; font-size: 10px; white-space: nowrap; }
 .topbar-clock span { color: #d9e6f7; font-variant-numeric: tabular-nums; }
-.topbar-account-wrap { position: relative; }
-.topbar-account {
-  gap: 8px;
-  padding: 4px 6px;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: transparent;
-  color: #cbd8e9;
-  cursor: pointer;
-  transition: background 160ms ease, border-color 160ms ease;
-}
-.topbar-account:hover, .topbar-account.is-open { border-color: var(--line-soft); background: rgba(255, 255, 255, 0.045); }
-.topbar-avatar {
-  display: grid;
-  width: 27px;
-  height: 27px;
-  place-items: center;
-  border: 1px solid rgba(82, 174, 255, 0.3);
-  border-radius: 50%;
-  background: linear-gradient(145deg, rgba(23, 111, 201, 0.45), rgba(24, 43, 75, 0.8));
-  color: #d5ecff;
-  font-size: 12px;
-  font-weight: 700;
-}
-.topbar-account-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
-.topbar-account-copy small { color: #8395ad; font-size: 9px; }
-.topbar-account-copy strong { max-width: 120px; overflow: hidden; color: #eef5ff; font-size: 11px; font-weight: 600; text-overflow: ellipsis; }
-.topbar-account-menu {
-  position: absolute;
-  top: calc(100% + 9px);
-  right: 0;
-  z-index: 80;
-  width: 220px;
-  padding: 8px;
-  border: 1px solid rgba(118, 166, 227, 0.2);
-  border-radius: 13px;
-  background: rgba(9, 19, 34, 0.98);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
-}
-.topbar-menu-identity { overflow: hidden; padding: 7px 9px 10px; color: #8799b2; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.topbar-account-menu button { display: flex; width: 100%; align-items: center; gap: 9px; padding: 9px; border-radius: 8px; background: transparent; color: #d8e5f5; font-size: 11px; text-align: left; }
-.topbar-account-menu button:hover { background: rgba(255, 255, 255, 0.06); }
-.topbar-menu-error { padding: 7px 9px; color: #ff8980; font-size: 10px; }
 .topbar-window-controls { gap: 3px; margin-left: 2px; }
 .topbar-window-controls button { display: grid; width: 30px; height: 27px; place-items: center; border-radius: 6px; background: transparent; color: #8495ab; }
 .topbar-window-controls button:hover { background: rgba(255, 255, 255, 0.08); color: #eaf3ff; }
@@ -448,11 +404,10 @@ body {
 
 @media (max-width: 680px) {
   .app-topbar { height: 40px; flex-basis: 40px; padding: 0 8px 0 10px; }
-  .topbar-health-label, .topbar-divider, .topbar-response, .topbar-clock, .topbar-account-copy, .topbar-account > svg { display: none; }
+  .topbar-health-label, .topbar-divider, .topbar-response, .topbar-clock { display: none; }
   .topbar-left { gap: 8px; }
   .topbar-model { max-width: 43vw; font-size: 10px; }
   .topbar-right { gap: 7px; }
-  .topbar-account { padding: 2px; }
   .topbar-window-controls { gap: 0; }
   .topbar-window-controls button { width: 26px; }
   .app-sidebar, .app-sidebar.is-collapsed { position: fixed; right: 0; bottom: 0; left: 0; z-index: 70; width: 100%; min-width: 0; height: 58px; flex-direction: row; border-top: 1px solid rgba(112, 161, 219, 0.18); border-right: 0; background: rgba(5, 11, 21, 0.97); backdrop-filter: blur(18px); }

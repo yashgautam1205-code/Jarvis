@@ -14,19 +14,11 @@
       "to": "frontend/dist"
     },
     {
-      "from": "backend",
-      "to": "backend",
+      "from": "backend/app",
+      "to": "backend/app",
       "filter": [
         "**/*",
-        "!**/.venv/**",
-        "!**/data/**",
-        "!**/tests/**",
-        "!**/.pytest_cache",
-        "!**/.pytest_cache/**",
         "!**/__pycache__/**",
-        "!**/.env",
-        "!**/.env.*",
-        "!**/models/**",
         "!**/*.pyc"
       ]
     },
